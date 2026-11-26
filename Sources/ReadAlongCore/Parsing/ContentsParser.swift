@@ -3,7 +3,7 @@ import Foundation
 /// 带位置的一行文本。`x` / `top` 是相对页面左上角的点数；`size` 是字号（OCR 时是行框高度，
 /// 受这一行有没有上下伸部字母影响，噪声大）；`width` 是行框宽度，配合字数可以得到稳定的字号估计。
 /// 位置只用来还原阅读顺序，不依赖它做任何精确排版判断。
-public struct TextLine: Hashable, Sendable {
+public struct TextLine: Codable, Hashable, Sendable {
     public var text: String
     /// 物理页码，从 1 开始
     public var page: Int
@@ -32,7 +32,7 @@ public struct TextLine: Hashable, Sendable {
 }
 
 /// 目录页上的一条：第几页 + 板块 + 描述
-public struct ContentsEntry: Hashable, Sendable, Identifiable {
+public struct ContentsEntry: Codable, Hashable, Sendable, Identifiable {
     public var id: Int
     /// 板块名的原文（可能是 nil：目录页没写或没识别出来）
     public var sectionTitle: String?

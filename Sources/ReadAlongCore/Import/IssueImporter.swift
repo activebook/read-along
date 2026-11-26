@@ -67,53 +67,68 @@ public struct IssueImporter: Sendable {
 
     // MARK: - PDF
 
+    /// 导入一份 PDF。读物 ID 由文件内容决定，所以**同一份 PDF 再次导入会回到同一个读物**，
+    /// 已有的音频和篇目（包括用户确认、修正过的）原样保留，只用于“之后再加音频”。
+    ///
+    /// 会失败的步骤（哈希、分析、目录提取）全部做完之后才往库里写文件，中途取消或出错不会留下半成品。
     public func importPDF(
         url: URL,
         copy: Bool,
         title: String? = nil,
-        progress: @escaping @Sendable (ImportProgress) -> Void = { _ in }
+        progress: @escaping @Sendable (ImportProgress) -> Void = { _ in },
+        skipRecognition: @Sendable () -> Bool = { false }
     ) async throws -> PDFImportResult {
         progress(ImportProgress("读取 PDF"))
         let sha = try await Task.detached(priority: .userInitiated) { try Hashing.sha256(of: url) }.value
         try Task.checkCancellation()
 
         let issueID = Self.issueID(pdfSHA256: sha)
-        let issueDirectory = paths.issueDirectory(issueID)
-        progress(ImportProgress(copy ? "复制 PDF 进库" : "登记 PDF 位置"))
-        let location = try place(url, in: issueDirectory, relativePrefix: nil, copy: copy)
-        let storedURL = location.isReferenced ? url : issueDirectory.appendingPathComponent(location.file)
+        let library = LibraryStore(paths: paths)
+        let previous = try? library.loadManifest(id: issueID)
 
         progress(ImportProgress("分析 PDF"))
-        let probe = try await PDFInspector.probe(url: storedURL)
+        let probe = try await PDFInspector.probe(url: url)
         try Task.checkCancellation()
 
-        let needsOCR = probe.outline.isEmpty && !probe.hasTextLayer
-        if needsOCR { progress(ImportProgress("提取篇目", "这份 PDF 没有文字层，需要先识别目录页")) }
-        let extraction = try await ContentsExtractor.extract(
-            url: storedURL, probe: probe, settings: settings.extraction,
-            progress: { message in progress(ImportProgress("提取篇目", message)) })
-        try Task.checkCancellation()
-
-        let articles: [Article]
-        if let source = extraction.source {
-            articles = ManifestBuilder.build(
-                entries: extraction.entries, pageSource: source, audio: [],
-                normalizer: normalizer, config: settings.pairing
-            ).articles
+        // 目录提取只做一次：之前读到过目录页文字就直接用留下的结果（跳过过识别的不算，见下）
+        let cached = previous != nil ? library.loadContents(id: issueID) : nil
+        let extraction: ContentsExtraction
+        if let cached, cached.pageCount == probe.pageCount {
+            extraction = cached
         } else {
-            articles = []
+            if probe.outline.isEmpty && !probe.hasTextLayer {
+                progress(ImportProgress("提取篇目", "这份 PDF 没有文字层，需要先识别目录页"))
+            }
+            extraction = try await ContentsExtractor.extract(
+                url: url, probe: probe, settings: settings.extraction,
+                progress: { message in progress(ImportProgress("提取篇目", message)) },
+                shouldSkipRecognition: skipRecognition)
+            try Task.checkCancellation()
+            // 只缓存“真的读到了目录页文字”的结果。用户跳过了识别、或整份都没有目录时结果里没有可复用的东西，
+            // 不缓存——下次导入同一份 PDF 重新来过，而不是永远停在“没有篇目”上
+            if !extraction.lines.isEmpty {
+                try library.saveContents(extraction, id: issueID)
+            }
         }
+
+        progress(ImportProgress(copy ? "复制 PDF 进库" : "登记 PDF 位置"))
+        let location = try place(url, in: paths.issueDirectory(issueID), relativePrefix: nil, copy: copy)
 
         let defaultTitle = url.deletingPathExtension().lastPathComponent
             .replacingOccurrences(of: "_", with: " ")
             .trimmingCharacters(in: .whitespaces)
-        var manifest = Manifest(
+        var manifest = previous ?? Manifest(
             id: issueID,
             title: title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? defaultTitle,
-            pdf: PDFReference(location: location, sha256: sha, pageCount: probe.pageCount, hasTextLayer: probe.hasTextLayer),
-            contentsPages: extraction.contentsPages,
-            audio: [], articles: articles)
-        manifest.articles = manifest.orderedArticles
+            pdf: PDFReference(location: location, sha256: sha, pageCount: probe.pageCount, hasTextLayer: probe.hasTextLayer))
+        if let newTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty { manifest.title = newTitle }
+        manifest.pdf = PDFReference(location: location, sha256: sha, pageCount: probe.pageCount, hasTextLayer: probe.hasTextLayer)
+        manifest.contentsPages = extraction.contentsPages
+        if manifest.articles.isEmpty, let source = extraction.source {
+            manifest.articles = ManifestBuilder.build(
+                entries: extraction.entries, pageSource: source, audio: [],
+                normalizer: normalizer, config: settings.pairing).articles
+        }
         return PDFImportResult(manifest: manifest, extraction: extraction)
     }
 
@@ -130,6 +145,19 @@ public struct IssueImporter: Sendable {
     ) async throws -> AudioImportResult {
         let files = try audioFiles(in: directory)
         guard !files.isEmpty else { throw ReadAlongError.noAudioFiles(directory.path) }
+        return try await importAudio(files: files, into: manifest, extraction: extraction, copy: copy, progress: progress)
+    }
+
+    /// 导入一组音频文件（可以来自多个位置），并与已有篇目配对。
+    /// `extraction` 为空但读物是从目录页得到篇目的，会重新提取一次目录（有音频后板块名可以认得更准）。
+    public func importAudio(
+        files: [URL],
+        into manifest: Manifest,
+        extraction: ContentsExtraction?,
+        copy: Bool,
+        progress: @escaping @Sendable (ImportProgress) -> Void = { _ in }
+    ) async throws -> AudioImportResult {
+        guard !files.isEmpty else { throw ReadAlongError.noAudioFiles("") }
 
         let audioDirectory = paths.issueDirectory(manifest.id)
             .appendingPathComponent(Self.audioDirectoryName, isDirectory: true)
@@ -162,7 +190,7 @@ public struct IssueImporter: Sendable {
         let normalizer = normalizer
         let knownSections = Set(updated.audio.compactMap(\.section).map { SectionNormalizer.normalize($0) })
 
-        var resolved = extraction
+        var resolved = extraction ?? LibraryStore(paths: paths).loadContents(id: updated.id)
         if resolved == nil {
             resolved = try await reextract(from: updated, progress: progress)
         }

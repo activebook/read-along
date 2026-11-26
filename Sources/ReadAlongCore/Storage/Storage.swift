@@ -54,7 +54,9 @@ public enum FileStore {
     public static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let formatter = makeFractionalFormatter()
+        // 编码闭包按 Sendable 声明，但它只在 encode() 的调用线程上同步执行，格式化器并不会真的跨线程；
+        // 每个编码器各持一个，所以这里标记为“由调用方保证不并发访问”。
+        nonisolated(unsafe) let formatter = makeFractionalFormatter()
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
             try container.encode(formatter.string(from: date))
@@ -64,7 +66,7 @@ public enum FileStore {
 
     public static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
-        let formatter = makeFractionalFormatter()
+        nonisolated(unsafe) let formatter = makeFractionalFormatter()
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let text = try container.decode(String.self)
@@ -118,9 +120,40 @@ public struct ReadingProgress: Codable, Hashable, Sendable {
     }
 }
 
-public enum ZoomMode: String, Codable, Hashable, Sendable {
+/// 页面缩放方式。`custom` 是相对 PDF 原始尺寸（1pt = 1pt）的倍数，范围见 `customRange`
+public enum ZoomMode: Codable, Hashable, Sendable {
     case fitWidth
     case fitPage
+    case custom(Double)
+
+    public static let customRange: ClosedRange<Double> = 0.5...3.0
+    public static let customStep = 1.1
+
+    /// 以“适合宽度”为基准放大或缩小一级；回到基准附近时回到适合宽度
+    public func zoomedOut() -> ZoomMode {
+        guard case .custom(let scale) = self else { return .custom(1 / Self.customStep) }
+        let next = (scale / Self.customStep).rounded(scale)
+        return next <= Self.customRange.lowerBound ? .custom(Self.customRange.lowerBound) : .custom(next)
+    }
+
+    public func zoomedIn() -> ZoomMode {
+        guard case .custom(let scale) = self else { return .custom(Self.customStep) }
+        let next = (scale * Self.customStep).rounded(scale)
+        return next >= Self.customRange.upperBound ? .custom(Self.customRange.upperBound) : .custom(next)
+    }
+
+    public var displayName: String {
+        switch self {
+        case .fitWidth: "适合宽度"
+        case .fitPage: "适合页面"
+        case .custom(let scale): "\(Int((scale * 100).rounded()))%"
+        }
+    }
+}
+
+private extension Double {
+    /// 乘除之后去掉浮点尾巴（保留三位小数）
+    func rounded(_ scale: Double) -> Double { (self * 1000).rounded() / 1000 }
 }
 
 public struct Settings: Codable, Hashable, Sendable {
@@ -183,6 +216,8 @@ public struct IssueSummary: Hashable, Sendable, Identifiable {
 /// 读物库：只认“目录里有 manifest.json”的文件夹
 public struct LibraryStore: Sendable {
     public static let manifestFileName = "manifest.json"
+    /// 目录页的提取结果（文本行 + 条目）。OCR 只在导入时跑一次，结果留在这里，之后加音频不必重新识别。
+    public static let contentsFileName = "contents.json"
 
     public let paths: AppPaths
 
@@ -204,6 +239,19 @@ public struct LibraryStore: Sendable {
                 let r = (try? fm.attributesOfItem(atPath: manifestURL(rhs).path)[.modificationDate] as? Date) ?? .distantPast
                 return l != r ? l > r : lhs < rhs
             }
+    }
+
+    public func contentsURL(_ id: String) -> URL {
+        manifestURL(id).deletingLastPathComponent().appendingPathComponent(Self.contentsFileName)
+    }
+
+    /// 读不到或格式对不上（比如升级后字段变了）就当没有，调用方重新提取
+    public func loadContents(id: String) -> ContentsExtraction? {
+        try? FileStore.read(ContentsExtraction.self, from: contentsURL(id))
+    }
+
+    public func saveContents(_ extraction: ContentsExtraction, id: String) throws {
+        try FileStore.write(extraction, to: contentsURL(id))
     }
 
     public func loadManifest(id: String) throws -> Manifest {

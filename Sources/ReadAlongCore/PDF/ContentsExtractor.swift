@@ -13,9 +13,9 @@ public struct ExtractionSettings: Hashable, Sendable, Codable {
     public init() {}
 }
 
-/// 目录页提取的结果。`lines` 是目录页的原始文本行，只留在内存里：
+/// 目录页提取的结果。`lines` 是目录页的原始文本行，随读物一起落盘：
 /// 音频导入后可以用“音频里出现过的板块名”重新解析一遍，不必再跑一次 OCR。
-public struct ContentsExtraction: Hashable, Sendable {
+public struct ContentsExtraction: Codable, Hashable, Sendable {
     public var source: PageSource?
     public var contentsPages: [Int]
     public var entries: [ContentsEntry]
@@ -52,7 +52,9 @@ public enum ContentsExtractor {
         probe: PDFProbe,
         settings: ExtractionSettings = ExtractionSettings(),
         knownSections: Set<String> = [],
-        progress: @escaping @Sendable (String) -> Void = { _ in }
+        progress: @escaping @Sendable (String) -> Void = { _ in },
+        // OCR 开始前逐页询问；返回 true 就放弃识别（用户选了“跳过”），导入本身继续
+        shouldSkipRecognition: @Sendable () -> Bool = { false }
     ) async throws -> ContentsExtraction {
         // 1. PDF 自带书签：最可靠，直接用
         if !probe.outline.isEmpty {
@@ -90,6 +92,7 @@ public enum ContentsExtractor {
 
             for index in order {
                 try Task.checkCancellation()
+                if shouldSkipRecognition() { return .none(pageCount: probe.pageCount) }
                 progress("正在识别第 \(index + 1) 页，寻找目录…")
                 let pageLines = try await VisionTextRecognizer.recognizePage(
                     pdfURL: url, pageIndex: index, maxDimension: settings.ocrMaxDimension,
@@ -99,6 +102,7 @@ public enum ContentsExtractor {
                 lines = pageLines
                 // 紧接着的下一页标题相同 = 目录续页
                 for next in (index + 1)..<min(index + 3, count) {
+                    if shouldSkipRecognition() { break }
                     progress("正在识别第 \(next + 1) 页，寻找目录…")
                     let more = try await VisionTextRecognizer.recognizePage(
                         pdfURL: url, pageIndex: next, maxDimension: settings.ocrMaxDimension,
