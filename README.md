@@ -1,38 +1,57 @@
-# ReadAlong
+<div align="center">
+  <img src="Support/AppIcon.png" alt="ReadAlong app icon" width="112" />
+  <h1>ReadAlong</h1>
+  <p><strong>The page is the canvas. The audio is the voiceover.</strong></p>
+  <p>
+    <img src="https://img.shields.io/badge/platform-macOS%2014%2B-111827?style=flat-square" alt="macOS 14+" />
+    <img src="https://img.shields.io/badge/privacy-100%25%20Offline-0f766e?style=flat-square" alt="100% Offline" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2563eb?style=flat-square" alt="MIT License" /></a>
+  </p>
+</div>
 
-> A timeline-aware local PDF reader for macOS: **the page is the canvas, the audio is the voiceover.**
+ReadAlong is a native macOS reader designed for magazines, newspapers, journals, and books that come with companion narration audio. It brings your PDF pages and article-level audio tracks together inside one calm, distraction-free window—keeping original print typography intact while giving you effortless control over playback.
 
-ReadAlong is a **native macOS application** built in Swift using exclusively Apple system frameworks (`PDFKit`, `Vision`, `AVFoundation`, `CryptoKit`) with zero third-party dependencies. It brings a PDF issue/book and its corresponding narration audio into a single distraction-free window: read original print typography without reflow while controlling article-indexed audio from a sleek 40px bottom bar.
-
-- **100% Local & Offline**: Zero network requests, no accounts, no telemetry—your files stay on your Mac.
-- **Original PDF Rendering**: Never reflows or re-typesets pages (`PDFView` native rendering).
-- **Publication-Agnostic**: Works with any PDF + audio bundle—embedded PDF outlines, selectable contents pages, scanned image-only PDFs (via offline Vision OCR), or manual article anchors.
+![ReadAlong reading view](docs/assets/mock-reading-state.png)
 
 ## Why ReadAlong?
 
-Reading periodicals or long-form documents alongside narration typically splits across two separate apps—switching windows, fighting keyboard focus, and hunting through dozens of MP3s to find the matching track.
+Reading a long-form publication alongside narrated audio usually means juggling two separate apps—switching windows, losing keyboard focus, and hunting through folders of audio files to find the right track. ReadAlong unifies the experience without getting in the way of the page.
 
 | Workflow | Two Separate Apps | ReadAlong |
 |---|---|---|
-| Windows | 2 (PDF viewer + media player) | 1 unified window |
-| `Space` bar | Must refocus player window | Always toggles audio (never scrolls the PDF) |
-| Jump to an article | Manually locate audio track + page | Click once in Articles drawer (`⌘K`) |
-| Resume reading | Page and audio progress saved separately | Restored together per issue |
+| **Workspace** | PDF viewer + media player | One focused window |
+| **`Space` bar** | Scrolls the page or requires refocusing | Always plays or pauses audio |
+| **Jumping to an article** | Find the page and hunt for the track | One click in the Articles drawer (`⌘K`) |
+| **Resuming later** | Track page and timestamp separately | Restores page and audio position together |
 
-## Key Features
+## Highlights
 
-- **Flexible Import (`IMP-01`–`IMP-12`)**: Drag and drop PDFs, audio files (`mp3`, `m4a`, `m4b`, `aac`, `wav`, `aiff`, `caf`), or nested folders. Supports importing the PDF first and adding audio later, with a choice between copying into the library or referencing files in place.
-- **Hierarchical Contents Extraction (`SRC-01`–`SRC-07`)**: Automatically extracts articles from PDF outlines, selectable contents-page text layers, or offline Apple Vision OCR (with progress display, skip button, and manual page-range fallback).
-- **Section-Scoped Pairing Engine (`PAIR-01`–`PAIR-10`)**: Normalizes section titles (customizable aliases in Settings), aligns articles and tracks within each section via order-preserving dynamic programming, and lets you review/adjust pairings once by clicking badges, dragging tracks, shifting page offsets, or pressing `⌘P` while reading.
-- **Independent Page & Audio Synchronization (`LINK-01`–`LINK-06`)**: Turning PDF pages never interrupts playback; scrubbing audio never jumps pages; explicit article jumps align both; a subtle accent dot lets you return to the playing article with one click (`⌘J`).
-- **Focused UI (`UI-01`–`UI-06`)**: Auto-hiding 40px control bar during playback, floating 300px article drawer (`⌘K`), pitch-preserved `0.5×–2.0×` playback speed, and full Settings window (`⌘,`).
+- **Original Print Fidelity**: Pages render cleanly as designed—multi-column layouts, charts, and typography stay untouched without jarring text reflow.
+- **Smart Import & Pairing**: Drop in a PDF, audio files (`mp3`, `m4a`, `m4b`, `aac`, `wav`, `aiff`, `caf`), or an entire folder. ReadAlong discovers articles from outlines, selectable contents pages, or scanned contents images, pairs them with your audio tracks, and lets you fine-tune anything visually.
+- **Independent Page & Audio Flow**: Flip through pages freely without interrupting narration, or scrub audio without losing your place. Jump back to the currently playing article anytime with `⌘J`.
+- **Calm, Distraction-Free Design**: An auto-hiding bottom bar keeps playback, speed (`0.5×–2.0×`), and progress at your fingertips while leaving nearly the entire window to the page.
+- **Private & 100% Offline**: No accounts, no cloud sync, and no telemetry—your library stays completely local on your Mac.
+
+## Getting Started
+
+Requires **macOS 14+** and Xcode / Swift command-line tools.
+
+```sh
+git clone https://github.com/activebook/read-along.git
+cd read-along
+make run
+```
+
+1. **Import**: Drag and drop a PDF and its audio files (or an issue folder) anywhere onto the window, or press `⌘O`.
+2. **Review**: Confirm or adjust suggested article-to-track pairings if needed, then start reading.
+3. **Read & Listen**: Press `Space` to play or pause, use `←` / `→` to turn pages, and open the Articles drawer anytime with `⌘K`.
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 |---|---|
-| `Space` | Play / Pause (never scrolls the page) |
-| `←` / `→`, `PageUp` / `PageDown` | Previous / Next PDF page (audio keeps playing) |
+| `Space` | Play / Pause audio |
+| `←` / `→`, `PageUp` / `PageDown` | Previous / Next page |
 | `⌘G` | Go to page |
 | `⌘←` / `⌘→` | Rewind / Forward 10 seconds |
 | `⇧⌘←` / `⇧⌘→` | Previous / Next article with audio |
@@ -45,39 +64,16 @@ Reading periodicals or long-form documents alongside narration typically splits 
 | `⇧⌘L` | Back to Library |
 | `⌘,` | Open Settings |
 
-## Build, Run & Test
-
-Requires **macOS 14+** and **Swift 6.0+** (Xcode 16+ / Swift toolchain).
-
-```sh
-# Run the full test suite (Swift 6 strict concurrency)
-make test
-
-# Build release binaries (ReadAlong, readalong-cli, ReadAlongCore)
-make build
-
-# Package build/ReadAlong.app and launch it
-make run
-```
-
-### Headless CLI (`readalong-cli`)
-
-`readalong-cli` shares the exact same library format and `READALONG_TEST_ROOT` override as the macOS app:
-
-```sh
-swift run readalong-cli import /path/to/issue-folder [--reference]
-swift run readalong-cli list
-swift run readalong-cli show <issue-id>
-swift run readalong-cli delete <issue-id>
-```
-
 ## Documentation
 
-| Document | Purpose |
-|---|---|
-| [AGENT.md](AGENT.md) | Architectural boundaries, hard constraints (`R1`–`R13`), and engineering rules |
-| [docs/DESIGN.md](docs/DESIGN.md) | Product goals, UX principles, layout specs, states, and visual palette |
-| [docs/SPEC.md](docs/SPEC.md) | Functional requirements (`IMP`, `SRC`, `PAIR`, `READ`, `AUD`, `LINK`, `UI`, `NFR`) and JSON contracts |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System framework choices, module boundaries, concurrency model, and risk log |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Architecture Decision Records (`ADR-001`–`ADR-009`) |
-| [docs/SAMPLE-ANALYSIS.md](docs/SAMPLE-ANALYSIS.md) | Empirical findings from real multi-format PDF + audio issues |
+Looking to build from source, run the headless CLI, or explore the internals?
+
+- [Development & CLI Guide](docs/DEVELOPMENT.md) — Build targets, tests, app bundling, and `readalong-cli` usage
+- [Architecture](docs/ARCHITECTURE.md) — System frameworks, module boundaries, and concurrency model
+- [Design](docs/DESIGN.md) — Interaction principles, layout specs, and visual system
+- [Specification](docs/SPEC.md) — Functional requirements and manifest data schemas
+- [Architecture Decisions](docs/DECISIONS.md) — Key engineering ADRs
+
+## License
+
+ReadAlong is released under the [MIT License](LICENSE).

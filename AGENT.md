@@ -8,12 +8,13 @@ ReadAlong is a **native macOS application** (Swift 6, zero third-party dependenc
 
 ## Reading Order
 
-1. [README.md](README.md) — Overview, shortcuts, and build commands
-2. [docs/DESIGN.md](docs/DESIGN.md) — Interaction design and visual layout
-3. [docs/SPEC.md](docs/SPEC.md) — Functional requirements, JSON schemas, and pairing rules
-4. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Technical architecture and module boundaries
-5. [docs/DECISIONS.md](docs/DECISIONS.md) — Architecture Decision Records (ADRs)
-6. [docs/SAMPLE-ANALYSIS.md](docs/SAMPLE-ANALYSIS.md) — Empirical findings from real publication samples
+1. [README.md](README.md) — Product overview, shortcuts, and quick start
+2. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — Build, test, packaging, and headless CLI guide
+3. [docs/DESIGN.md](docs/DESIGN.md) — Interaction design and visual layout
+4. [docs/SPEC.md](docs/SPEC.md) — Functional requirements, JSON schemas, and pairing rules
+5. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Technical architecture and module boundaries
+6. [docs/DECISIONS.md](docs/DECISIONS.md) — Architecture Decision Records (ADRs)
+7. [docs/SAMPLE-ANALYSIS.md](docs/SAMPLE-ANALYSIS.md) — Empirical findings from real publication samples
 
 ## Hard Constraints
 
