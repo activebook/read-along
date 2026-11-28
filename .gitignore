@@ -5,3 +5,7 @@
 *.xcodeproj
 *.xcworkspace
 /Support/AppIcon.icns
+/Support/AppIcon-classic.png
+/Support/AppIcon-dark.png
+/Support/AppIcon-prism.png
+/Support/Icon.jpg
