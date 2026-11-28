@@ -10,14 +10,11 @@ public struct BuildResult: Hashable, Sendable {
     }
 }
 
-/// 由“目录条目 + 音频”生成篇目列表。
+/// Combines contents entries and audio tracks into an issue's article list.
 ///
-/// 篇目是两者的并集：有目录条目的以条目为主，配上音频；没配上目录条目的音频单独成篇（没有页码）。
-/// 用户确认或修正过的篇目在重建时原样保留，它们对应的目录条目和音频不会再被自动配对拿走。
-///
-/// 用户定过的篇目靠“目录上的描述”对回条目：页码是用户会改的，条目编号会随解析结果变，描述两者都不受影响，
-/// 而且每次重建都会从条目重新抄一遍。对不上时原样保留（宁可多出一篇可见的重复，也不静默丢掉用户的修改）。
-/// 篇目的 `id` 一旦给了用户定过的篇目就不再改写，自动生成的篇目也不会占用已有的 `id`。
+/// User-confirmed or manually edited articles (`confirmedBy == .user`) are preserved verbatim during rebuilds,
+/// and their matched entries and audio tracks are excluded from re-pairing. Remaining unassigned audio tracks
+/// become page-less audio-only articles so everything remains playable.
 public enum ManifestBuilder {
     public static func build(
         entries: [ContentsEntry],
@@ -28,38 +25,73 @@ public enum ManifestBuilder {
         existing: [Article] = [],
         releasedAudioIDs: [String] = []
     ) -> BuildResult {
-        // 1. 用户定过的篇目先占位；用户摘下的音频不参与自动配对
+        // 1. Reserve user-pinned articles and explicitly unlinked audio tracks (1-to-1 claim).
         let pinned = existing.filter { $0.confirmedBy == .user && ($0.audioStart != nil || $0.pageStart != nil) }
         let reservedAudio = Set(pinned.compactMap(\.audioStart?.audioId))
         let released = Set(releasedAudioIDs).intersection(audio.map(\.id))
 
-        // 这条目录条目归哪个用户定过的篇目。描述相同的候选里优先页码也相同的
-        //(同一栏名可能出现在不同板块，比如两页都有一条 “The world this week”)
-        func pinnedIndex(for entry: ContentsEntry) -> Int? {
+        var entryToPinned: [Int: Int] = [:]
+        var claimedPinned = Set<Int>()
+
+        // Pass 1: normalized descriptor + matching page.
+        for (idx, entry) in entries.enumerated() {
             let descriptor = SectionNormalizer.normalize(entry.descriptor)
-            let sameDescriptor = pinned.indices.filter {
-                pinned[$0].descriptor.map { SectionNormalizer.normalize($0) == descriptor } ?? false
+            if let match = pinned.indices.first(where: {
+                !claimedPinned.contains($0)
+                    && pinned[$0].descriptor.map { SectionNormalizer.normalize($0) == descriptor } == true
+                    && pinned[$0].pageStart == entry.page
+            }) {
+                entryToPinned[idx] = match
+                claimedPinned.insert(match)
             }
-            if let samePage = sameDescriptor.first(where: { pinned[$0].pageStart == entry.page }) { return samePage }
-            if let any = sameDescriptor.first { return any }
-            // 没有记录描述的（比如只在音频上补过页码的），才按页码对
-            return pinned.firstIndex(where: { $0.descriptor == nil && $0.pageStart == entry.page })
+        }
+        // Pass 2: normalized descriptor (covers entries whose start page was adjusted by the user).
+        for (idx, entry) in entries.enumerated() where entryToPinned[idx] == nil {
+            let descriptor = SectionNormalizer.normalize(entry.descriptor)
+            if let match = pinned.indices.first(where: {
+                !claimedPinned.contains($0)
+                    && pinned[$0].descriptor.map { SectionNormalizer.normalize($0) == descriptor } == true
+            }) {
+                entryToPinned[idx] = match
+                claimedPinned.insert(match)
+            }
+        }
+        // Pass 3: descriptor-less pinned articles (e.g. audio tracks assigned a manual page) matched by page.
+        for (idx, entry) in entries.enumerated() where entryToPinned[idx] == nil {
+            if let match = pinned.indices.first(where: {
+                !claimedPinned.contains($0)
+                    && pinned[$0].descriptor == nil
+                    && pinned[$0].pageStart == entry.page
+            }) {
+                entryToPinned[idx] = match
+                claimedPinned.insert(match)
+            }
         }
 
-        // 2. 剩下的交给自动配对（下标相对于这里的 free* 数组）
-        let freeEntries = entries.filter { pinnedIndex(for: $0) == nil }
+        // 2. Run automatic pairing on the remaining entries and audio tracks.
+        let freeEntryOffsets = entries.indices.filter { entryToPinned[$0] == nil }
+        let freeEntries = freeEntryOffsets.map { entries[$0] }
         let freeAudio = audio.filter { !reservedAudio.contains($0.id) && !released.contains($0.id) }
         let automatic = PairingEngine.pair(entries: freeEntries, audio: freeAudio, normalizer: normalizer, config: config)
         let pairing = PairingResult(
-            pairs: automatic.pairs,
-            unmatchedEntryIndices: automatic.unmatchedEntryIndices,
-            unassignedAudioIDs: automatic.unassignedAudioIDs + audio.filter { released.contains($0.id) }.map(\.id))
-        let candidateByEntryID: [Int: PairCandidate] = Dictionary(
-            pairing.pairs.map { (freeEntries[$0.entryIndex].id, $0) }, uniquingKeysWith: { first, _ in first })
+            pairs: automatic.pairs.map {
+                PairCandidate(
+                    entryIndex: freeEntryOffsets[$0.entryIndex],
+                    audioID: $0.audioID,
+                    method: $0.method,
+                    confidence: $0.confidence
+                )
+            },
+            unmatchedEntryIndices: automatic.unmatchedEntryIndices.map { freeEntryOffsets[$0] },
+            unassignedAudioIDs: automatic.unassignedAudioIDs + audio.filter { released.contains($0.id) }.map(\.id)
+        )
+        let candidateByEntryOffset: [Int: PairCandidate] = Dictionary(
+            pairing.pairs.map { ($0.entryIndex, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
         var articles: [Article] = []
         var placedPinnedIndices = Set<Int>()
-        // 自动生成的 id 不能撞上用户定过的篇目（目录重新提取后条目编号可能变了）
         var takenIDs = Set(pinned.map(\.id))
 
         func derivedID(_ base: String) -> String {
@@ -69,9 +101,9 @@ public enum ManifestBuilder {
             return candidate
         }
 
-        // 3. 目录条目 → 篇目
-        for entry in entries {
-            if let pinnedAt = pinnedIndex(for: entry) {
+        // 3. Emit articles from contents entries.
+        for (idx, entry) in entries.enumerated() {
+            if let pinnedAt = entryToPinned[idx] {
                 var kept = pinned[pinnedAt]
                 kept.pageSource = kept.pageSource ?? pageSource
                 kept.descriptor = entry.descriptor
@@ -80,14 +112,16 @@ public enum ManifestBuilder {
                 placedPinnedIndices.insert(pinnedAt)
                 continue
             }
-            guard let candidate = candidateByEntryID[entry.id], let track = audio.first(where: { $0.id == candidate.audioID }) else {
+            guard let candidate = candidateByEntryOffset[idx],
+                  let track = audio.first(where: { $0.id == candidate.audioID }) else {
                 articles.append(Article(
                     id: derivedID("c\(entry.id)"),
                     title: entry.descriptor,
                     section: entry.sectionTitle,
                     descriptor: entry.descriptor,
                     pageStart: entry.page,
-                    pageSource: pageSource))
+                    pageSource: pageSource
+                ))
                 continue
             }
             articles.append(Article(
@@ -100,20 +134,22 @@ public enum ManifestBuilder {
                 audioStart: AudioAnchor(audioId: track.id, sec: 0),
                 pairingMethod: candidate.method,
                 confidence: candidate.confidence,
-                confirmedBy: candidate.method == .title && candidate.confidence >= config.autoConfirmSimilarity ? .auto : nil))
+                confirmedBy: candidate.method == .title && candidate.confidence >= config.autoConfirmSimilarity ? .auto : nil
+            ))
         }
 
-        // 4. 没有目录条目的音频单独成篇
+        // 4. Emit standalone articles for unassigned audio tracks.
         for audioID in pairing.unassignedAudioIDs {
             guard let track = audio.first(where: { $0.id == audioID }) else { continue }
             articles.append(Article(
                 id: derivedID("a-\(track.id)"),
                 title: track.displayName,
                 section: track.section,
-                audioStart: AudioAnchor(audioId: track.id, sec: 0)))
+                audioStart: AudioAnchor(audioId: track.id, sec: 0)
+            ))
         }
 
-        // 5. 用户定过、但目录里已经没有对应条目的篇目：原样保留，绝不静默丢弃
+        // 5. Retain any user-confirmed articles not matched to the current contents list.
         for (index, kept) in pinned.enumerated() where !placedPinnedIndices.contains(index) {
             articles.append(kept)
         }
@@ -121,8 +157,7 @@ public enum ManifestBuilder {
         return BuildResult(articles: articles, pairing: pairing)
     }
 
-    /// 没有可用目录时的退化：一个音频文件就是一篇。
-    /// 用户定过的篇目（改过页码、被忽略）按音频保留下来。
+    /// Fallback when no contents list is available: creates one article per audio track while preserving user edits.
     public static func audioOnly(audio: [AudioTrack], existing: [Article] = []) -> [Article] {
         let pinned = existing.filter { $0.confirmedBy == .user }
         return audio.map { track in
@@ -131,18 +166,24 @@ public enum ManifestBuilder {
                     id: "a-\(track.id)",
                     title: track.displayName,
                     section: track.section,
-                    audioStart: AudioAnchor(audioId: track.id, sec: 0))
+                    audioStart: AudioAnchor(audioId: track.id, sec: 0)
+                )
         }
     }
 
-    /// 确认页点“完成”：所有篇目视为用户确认
+    /// Marks an individual article as user-confirmed.
+    public static func confirm(_ article: inout Article) {
+        article.confirmedBy = .user
+    }
+
+    /// Marks all unconfirmed articles as user-confirmed.
     public static func confirmAll(_ articles: inout [Article]) {
         for index in articles.indices where articles[index].confirmedBy != .user {
             articles[index].confirmedBy = .user
         }
     }
 
-    /// 取消一条配对：音频留回“未分配”
+    /// Unlinks an article's audio track and restores its contents descriptor title when available.
     public static func unlink(_ article: inout Article) {
         guard article.audioStart != nil else { return }
         article.audioStart = nil
@@ -154,9 +195,9 @@ public enum ManifestBuilder {
         article.confirmedBy = .user
     }
 
-    /// 手工把一条音频接到一篇上（`nil` 表示只解除、不接新音频）。
-    /// 同一条音频只能属于一篇，所以会先从别处摘掉。
-    /// 返回因此被摘下来的音频 ID——调用方应把它们记进 `Manifest.releasedAudioIDs`。
+    /// Links `article` to `track` (or unlinks when `track == nil`), enforcing 1-to-1 audio ownership.
+    /// Cleans up orphan audio-only wrapper articles whose audio was reassigned elsewhere,
+    /// and returns detached track IDs so callers can update `Manifest.releasedAudioIDs`.
     @discardableResult
     public static func link(_ article: inout Article, to track: AudioTrack?, in articles: inout [Article]) -> [String] {
         let previous = article.audioStart?.audioId
@@ -169,12 +210,19 @@ public enum ManifestBuilder {
         }
         guard let track else { return detached }
 
-        // 同一条音频只能属于一篇：先从别处摘掉
         for index in articles.indices
         where articles[index].id != article.id && articles[index].audioStart?.audioId == track.id {
             unlink(&articles[index])
             detached.append(track.id)
         }
+        // Remove empty audio-only wrapper stubs left behind when reassigning an unassigned track.
+        articles.removeAll { candidate in
+            candidate.id != article.id
+                && candidate.pageStart == nil
+                && candidate.audioStart == nil
+                && candidate.descriptor == nil
+        }
+
         article.audioStart = AudioAnchor(audioId: track.id, sec: 0)
         article.pairingMethod = .manual
         article.confidence = 1

@@ -2,8 +2,8 @@ import Foundation
 import CoreGraphics
 import Vision
 
-/// 用系统 Vision 识别一页 PDF 上的文字行。
-/// 只在目录页上调用（导入时一次），绝不用于全文。
+/// Thin wrapper over Apple's offline Vision OCR framework.
+/// Invoked exclusively on table-of-contents pages during import, never for full-document OCR.
 public enum VisionTextRecognizer {
     public static func recognizePage(
         pdfURL: URL,
@@ -18,14 +18,22 @@ public enum VisionTextRecognizer {
             }
             let box = page.getBoxRect(.cropBox)
             let pageWidth = Double(box.width), pageHeight = Double(box.height)
+            guard pageWidth > 0, pageHeight > 0, pageWidth.isFinite, pageHeight.isFinite else {
+                return []
+            }
             let scale = maxDimension / max(pageWidth, pageHeight)
-            let width = Int((pageWidth * scale).rounded())
-            let height = Int((pageHeight * scale).rounded())
+            let width = max(1, Int((pageWidth * scale).rounded()))
+            let height = max(1, Int((pageHeight * scale).rounded()))
             guard let context = CGContext(
-                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) else {
-                throw ReadAlongError.ioFailed("无法为第 \(pageIndex + 1) 页创建图像")
+                throw ReadAlongError.ioFailed("Unable to allocate bitmap context for page \(pageIndex + 1)")
             }
             context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
             context.fill(CGRect(x: 0, y: 0, width: width, height: height))
@@ -33,7 +41,7 @@ public enum VisionTextRecognizer {
             context.translateBy(x: -box.origin.x, y: -box.origin.y)
             context.drawPDFPage(page)
             guard let image = context.makeImage() else {
-                throw ReadAlongError.ioFailed("无法渲染第 \(pageIndex + 1) 页")
+                throw ReadAlongError.ioFailed("Unable to render page \(pageIndex + 1)")
             }
 
             let request = VNRecognizeTextRequest()

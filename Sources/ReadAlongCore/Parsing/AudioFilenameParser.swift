@@ -1,7 +1,6 @@
 import Foundation
 
-/// 音频文件名解析规则：一段正则加三个捕获组编号。
-/// 做成数据而不是写死的格式，换一种命名的音频版只需改设置。
+/// Configurable rule for extracting track number, section, and title from an audio filename.
 public struct FilenameRule: Codable, Hashable, Sendable {
     public var pattern: String
     public var trackGroup: Int?
@@ -15,10 +14,12 @@ public struct FilenameRule: Codable, Hashable, Sendable {
         self.titleGroup = titleGroup
     }
 
-    /// `002 板块 - 标题-<32位十六进制>.mp3` 这一类的命名
+    /// Matches patterns like `002 Section - Title-0123456789abcdef.mp3`.
     public static let standard = FilenameRule(
         pattern: #"^(\d{1,4})\s*(?:[-_.]+\s*)?(.*?)\s+-\s+(.+?)(?:\s*-[0-9A-Fa-f]{8,})?$"#,
-        trackGroup: 1, sectionGroup: 2, titleGroup: 3
+        trackGroup: 1,
+        sectionGroup: 2,
+        titleGroup: 3
     )
 }
 
@@ -35,13 +36,13 @@ public struct ParsedFilename: Hashable, Sendable {
 }
 
 public enum AudioFilenameParser {
-    /// 解析不出任何结构时返回 nil（文件仍然可以导入，名字直接用文件名）。
-    /// 只有用户配置的正则本身不合法才抛错。
+    /// Parses an audio filename into structured metadata.
+    /// Returns `nil` when no recognizable structure exists; throws only if `rule.pattern` is invalid regex.
     public static func parse(_ fileName: String, rule: FilenameRule = .standard) throws -> ParsedFilename? {
         let stem = (fileName as NSString).deletingPathExtension
-        // 有些来源把空格和撇号都写成下划线。缩写里的撇号有固定形态（"Paraguay_s"、"don_t"），
-        // 其余下划线一律当空格；不能一概当成撇号，否则 "Letters_to_the_editor" 会被拆坏。
-        // 注意不能用 \b：下划线本身算单词字符，"don_t_we" 里 t 后面没有词边界
+        // Convert underscore-encoded apostrophes in possessives/contractions (e.g. "Paraguay_s", "don_t")
+        // before replacing remaining underscores with spaces.
+        // Avoid `\b` because `_` is a word character in regex ("don_t_we" has no boundary after `t`).
         let cleaned = stem
             .replacingOccurrences(of: #"(?<=\p{L})_([st])(?!\p{L})"#, with: "'$1", options: .regularExpression)
             .replacingOccurrences(of: "_", with: " ")
@@ -55,7 +56,7 @@ public enum AudioFilenameParser {
             throw ReadAlongError.invalidPattern(rule.pattern)
         }
 
-        // 1. 用户规则
+        // 1. Primary configured rule.
         let whole = NSRange(cleaned.startIndex..., in: cleaned)
         if let match = regex.firstMatch(in: cleaned, range: whole) {
             let result = ParsedFilename(
@@ -66,23 +67,33 @@ public enum AudioFilenameParser {
             if result.track != nil || result.title != nil { return result }
         }
 
-        // 2. 只有编号：`068`
-        if let number = Int(cleaned) {
+        // Strip trailing content-hash suffix before fallback rules.
+        let withoutHash = cleaned
+            .replacingOccurrences(of: #"\s*-[0-9A-Fa-f]{8,}$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        let fallbackRange = NSRange(withoutHash.startIndex..., in: withoutHash)
+
+        // 2. Numeric-only track name: `068`.
+        if let number = Int(withoutHash) {
             return ParsedFilename(track: number)
         }
 
-        // 3. `编号 - 标题`（没有板块）
+        // 3. `Track - Title` (no section).
         if let simple = try? NSRegularExpression(pattern: #"^(\d{1,4})\s*[-_.]+\s*(.+)$"#),
-           let match = simple.firstMatch(in: cleaned, range: whole) {
-            return ParsedFilename(track: Int(group(match, 1, in: cleaned) ?? ""), title: group(match, 2, in: cleaned))
+           let match = simple.firstMatch(in: withoutHash, range: fallbackRange) {
+            return ParsedFilename(
+                track: Int(group(match, 1, in: withoutHash) ?? ""),
+                title: group(match, 2, in: withoutHash)
+            )
         }
 
-        // 4. `板块 - 标题`（没有编号）
-        if let range = cleaned.range(of: " - ") {
-            return ParsedFilename(
-                section: String(cleaned[..<range.lowerBound]).trimmingCharacters(in: .whitespaces),
-                title: String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-            )
+        // 4. `Section - Title` (no track number).
+        if let range = withoutHash.range(of: " - ") {
+            let section = String(withoutHash[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let title = String(withoutHash[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if !title.isEmpty {
+                return ParsedFilename(section: section.isEmpty ? nil : section, title: title)
+            }
         }
         return nil
     }

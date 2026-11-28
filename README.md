@@ -1,41 +1,83 @@
 # ReadAlong
 
-> 带时间轴的本地 PDF 阅读器：**页面是主体，音频是画外音。**
+> A timeline-aware local PDF reader for macOS: **the page is the canvas, the audio is the voiceover.**
 
-ReadAlong 是一个 **macOS 原生应用**（Swift，只用系统框架，无第三方依赖）：把一份 PDF 和它对应的朗读音频放进同一个窗口：你读原版排版的页面，音频在底部一条控制栏里播放；篇目列表知道"每篇文章在第几页、对应哪个音频"。
+ReadAlong is a **native macOS application** built in Swift using exclusively Apple system frameworks (`PDFKit`, `Vision`, `AVFoundation`, `CryptoKit`) with zero third-party dependencies. It brings a PDF issue/book and its corresponding narration audio into a single distraction-free window: read original print typography without reflow while controlling article-indexed audio from a sleek 40px bottom bar.
 
-- 完全本地、离线，文件不出本机。
-- 不重排、不转格式，PDF 按原样渲染。
-- 不绑定任何刊物：只要是"PDF + 对应音频"都能用。
+- **100% Local & Offline**: Zero network requests, no accounts, no telemetry—your files stay on your Mac.
+- **Original PDF Rendering**: Never reflows or re-typesets pages (`PDFView` native rendering).
+- **Publication-Agnostic**: Works with any PDF + audio bundle—embedded PDF outlines, selectable contents pages, scanned image-only PDFs (via offline Vision OCR), or manual article anchors.
 
-**项目状态：阶段 0 —— 只有文档，尚无代码。**
+## Why ReadAlong?
 
-## 为什么做
+Reading periodicals or long-form documents alongside narration typically splits across two separate apps—switching windows, fighting keyboard focus, and hunting through dozens of MP3s to find the matching track.
 
-读英文刊物/文献时，常见搭配是"PDF 阅读器 + 音频播放器"两个窗口：切窗口、抢焦点、在几小时的音频里找某一篇。全局快捷键能解决"控制"，但解决不了"篇目即时间轴"和"页码与音频一起续读"。
-
-| | 两个窗口 | ReadAlong |
+| Workflow | Two Separate Apps | ReadAlong |
 |---|---|---|
-| 窗口 | 2 个 | 1 个 |
-| 空格 | 要先把焦点切到播放器 | 任何时候都是播放 / 暂停 |
-| 听某一篇 | 自己找对应的文件 | 点篇目，直接跳到起点 |
-| 续读 | 页码、音频位置各记各的 | 一起恢复 |
+| Windows | 2 (PDF viewer + media player) | 1 unified window |
+| `Space` bar | Must refocus player window | Always toggles audio (never scrolls the PDF) |
+| Jump to an article | Manually locate audio track + page | Click once in Articles drawer (`⌘K`) |
+| Resume reading | Page and audio progress saved separately | Restored together per issue |
 
-## 文档
+## Key Features
 
-| 文件 | 内容 | 何时读 |
-|---|---|---|
-| [AGENT.md](AGENT.md) | 给 AI 助手与协作者的入口：硬约束、工作规则 | 动手前必读 |
-| [docs/DESIGN.md](docs/DESIGN.md) | 产品与交互设计：目标、原则、布局、状态、异常体验 | 改界面/交互前 |
-| [docs/SPEC.md](docs/SPEC.md) | 功能规范：需求编号、验收标准、数据契约、配对算法、快捷键 | 实现任何功能前 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 技术架构：选型对比、模块划分、风险 | 定技术方案前 |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | 决策记录（ADR）与**待确认事项** | 查"为什么这么定" |
-| [docs/SAMPLE-ANALYSIS.md](docs/SAMPLE-ANALYSIS.md) | 真实样本的实测结论：音频形态、PDF 可用结构 | 想知道"依据是什么" |
+- **Flexible Import (`IMP-01`–`IMP-12`)**: Drag and drop PDFs, audio files (`mp3`, `m4a`, `m4b`, `aac`, `wav`, `aiff`, `caf`), or nested folders. Supports importing the PDF first and adding audio later, with a choice between copying into the library or referencing files in place.
+- **Hierarchical Contents Extraction (`SRC-01`–`SRC-07`)**: Automatically extracts articles from PDF outlines, selectable contents-page text layers, or offline Apple Vision OCR (with progress display, skip button, and manual page-range fallback).
+- **Section-Scoped Pairing Engine (`PAIR-01`–`PAIR-10`)**: Normalizes section titles (customizable aliases in Settings), aligns articles and tracks within each section via order-preserving dynamic programming, and lets you review/adjust pairings once by clicking badges, dragging tracks, shifting page offsets, or pressing `⌘P` while reading.
+- **Independent Page & Audio Synchronization (`LINK-01`–`LINK-06`)**: Turning PDF pages never interrupts playback; scrubbing audio never jumps pages; explicit article jumps align both; a subtle accent dot lets you return to the playing article with one click (`⌘J`).
+- **Focused UI (`UI-01`–`UI-06`)**: Auto-hiding 40px control bar during playback, floating 300px article drawer (`⌘K`), pitch-preserved `0.5×–2.0×` playback speed, and full Settings window (`⌘,`).
 
-## 命名
+## Keyboard Shortcuts
 
-ReadAlong = "跟读"。名字只描述行为，不含任何刊物名，后续换别的读物不需要改名。
+| Shortcut | Action |
+|---|---|
+| `Space` | Play / Pause (never scrolls the page) |
+| `←` / `→`, `PageUp` / `PageDown` | Previous / Next PDF page (audio keeps playing) |
+| `⌘G` | Go to page |
+| `⌘←` / `⌘→` | Rewind / Forward 10 seconds |
+| `⇧⌘←` / `⇧⌘→` | Previous / Next article with audio |
+| `⌘J` | Return to the currently playing article's page |
+| `⌘K` / `Esc` | Toggle / Close the Articles drawer |
+| `⌘P` | Set the current page as the active article's start page |
+| `⇧⌘N` | Create a new article on the current page |
+| `⌘=` / `⌘-` / `⌘0` / `⌘9` | Zoom In / Zoom Out / Fit Width / Fit Page |
+| `⌘O` / `⇧⌘O` | Import PDF or Audio / Add Audio to current issue |
+| `⇧⌘L` | Back to Library |
+| `⌘,` | Open Settings |
 
-## 下一步
+## Build, Run & Test
 
-见 [docs/DECISIONS.md § 待确认](docs/DECISIONS.md) —— 需要先确认 `docs/DECISIONS.md` 中的 Q10（分期调整）、Q11（非沙盒本机运行）、Q12（保留 OCR 兜底）。
+Requires **macOS 14+** and **Swift 6.0+** (Xcode 16+ / Swift toolchain).
+
+```sh
+# Run the full test suite (Swift 6 strict concurrency)
+make test
+
+# Build release binaries (ReadAlong, readalong-cli, ReadAlongCore)
+make build
+
+# Package build/ReadAlong.app and launch it
+make run
+```
+
+### Headless CLI (`readalong-cli`)
+
+`readalong-cli` shares the exact same library format and `READALONG_TEST_ROOT` override as the macOS app:
+
+```sh
+swift run readalong-cli import /path/to/issue-folder [--reference]
+swift run readalong-cli list
+swift run readalong-cli show <issue-id>
+swift run readalong-cli delete <issue-id>
+```
+
+## Documentation
+
+| Document | Purpose |
+|---|---|
+| [AGENT.md](AGENT.md) | Architectural boundaries, hard constraints (`R1`–`R13`), and engineering rules |
+| [docs/DESIGN.md](docs/DESIGN.md) | Product goals, UX principles, layout specs, states, and visual palette |
+| [docs/SPEC.md](docs/SPEC.md) | Functional requirements (`IMP`, `SRC`, `PAIR`, `READ`, `AUD`, `LINK`, `UI`, `NFR`) and JSON contracts |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System framework choices, module boundaries, concurrency model, and risk log |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Architecture Decision Records (`ADR-001`–`ADR-009`) |
+| [docs/SAMPLE-ANALYSIS.md](docs/SAMPLE-ANALYSIS.md) | Empirical findings from real multi-format PDF + audio issues |

@@ -1,12 +1,12 @@
 import Foundation
 
-/// 短文本相似度（目录描述 ↔ 音频标题），0…1。
-/// 精确重合与“逐词模糊重合”取较大者：前者奖励原词命中，后者容忍拼写变形（political / politics）。
+/// Computes short-text similarity in `0...1` between a contents descriptor and an audio title.
+/// Uses the maximum of exact token Dice overlap and fuzzy per-token coverage so exact hits score
+/// highly while morphological variants (e.g. "political" vs "politics") still correlate.
 public enum TextSimilarity {
-    /// 多语言常见虚词，比较时忽略
     private static let stopwords: Set<String> = [
         "a", "an", "the", "of", "in", "on", "at", "to", "for", "and", "or", "is", "are",
-        "this", "that", "with", "from", "by", "vs", "v", "de", "la", "le", "des", "der", "die", "das", "und", "的",
+        "this", "that", "with", "from", "by", "vs", "v", "de", "la", "le", "des", "der", "die", "das", "und",
     ]
 
     public static func tokens(_ text: String) -> [String] {
@@ -21,14 +21,14 @@ public enum TextSimilarity {
         if a.isEmpty || b.isEmpty { return 0 }
         if a == b { return 1 }
         let ta = tokens(lhs), tb = tokens(rhs)
-        // 没有实词时（如纯数字标题）直接比整串
+        // Fall back to character bigram Dice when neither string has content words (e.g. numeric titles).
         guard !ta.isEmpty, !tb.isEmpty else { return dice(a, b) }
         let exact = 2 * Double(Set(ta).intersection(tb).count) / Double(ta.count + tb.count)
         let fuzzy = (covers(ta, tb) + covers(tb, ta)) / 2
         return max(exact, fuzzy)
     }
 
-    /// `x` 里每个词在 `y` 里能找到的最佳匹配的平均分
+    /// Average best-match score for each token in `x` against tokens in `y`.
     private static func covers(_ x: [String], _ y: [String]) -> Double {
         let total = x.reduce(0.0) { sum, token in
             sum + (y.map { match(token, $0) }.max() ?? 0)
@@ -38,12 +38,12 @@ public enum TextSimilarity {
 
     private static func match(_ a: String, _ b: String) -> Double {
         if a == b { return 1 }
-        // 很短的词只认精确匹配，避免 "red" / "def" 之类的假相似
+        // Short words require exact matches to avoid spurious overlap (e.g. "red" vs "def").
         guard a.count >= 4, b.count >= 4 else { return 0 }
         return dice(a, b)
     }
 
-    /// 字符二元组 Dice 系数
+    /// Character bigram Dice similarity coefficient.
     static func dice(_ a: String, _ b: String) -> Double {
         let ga = bigrams(a), gb = bigrams(b)
         guard !ga.isEmpty, !gb.isEmpty else { return 0 }

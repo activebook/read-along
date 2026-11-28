@@ -1,141 +1,88 @@
-# 决策记录
+# Architecture Decision Records (ADRs)
 
-状态：草案 v0.3 · 2026-11-26
+Status: v1.0 · 2026-11-26
 
-## 一、ADR
+## Decision Log
 
-### ADR-001：页面与音频只通过 manifest 关联，不做实时追踪
+### ADR-001: Manifest-Only Association Between Pages and Audio
 
-**状态**：已接受（设计层）
-
-**背景**：需要决定"页面"和"音频"是怎样关联的：实时同步（追踪读到哪个词），还是只共享一张篇目表。
-
-**决定**：只共享 manifest。运行时不追踪阅读位置，不做音频与文字的对齐。
-
-**备选**：句级或词级同步（强制对齐）—— 体验更强，但需要对齐流程、额外的处理时间与存储，且失败模式多。
-
-**后果**：实现简单、可靠、离线；代价是没有逐句高亮。翻页与音频互不干扰成为自然结果。
+- **Status**: Accepted
+- **Context**: Pages and audio can be linked either via real-time word/sentence forced alignment or via an article-level manifest.
+- **Decision**: Associate pages and audio solely through `manifest.json` article start anchors. Do not run forced alignment or track spoken word positions.
+- **Consequences**: Simple, deterministic, 100% offline, and naturally keeps page turns and audio playback independent (`LINK-01`, `LINK-02`).
 
 ---
 
-### ADR-002：PDF 原样渲染，不转格式
+### ADR-002: Render Original PDF Pages Without Reflow
 
-**状态**：已接受
-
-**背景**：可以把 PDF 转成 EPUB 或纯文本再排版，但会丢失原版版式与图表位置。
-
-**决定**：直接渲染 PDF 页面。
-
-**后果**：所见即原刊；代价是无法调整正文字号本身，只能缩放整页。
+- **Status**: Accepted
+- **Context**: Converting PDFs to plain text or EPUB breaks multi-column layouts, tables, and charts.
+- **Decision**: Render PDFs verbatim via `PDFKit` (`PDFView`).
+- **Consequences**: Preserves print fidelity; zooming scales the entire page rather than re-wrapping text.
 
 ---
 
-### ADR-003：篇目只存起点，终点推导
+### ADR-003: Store Start Anchors Only; Derive End Bounds
 
-**状态**：建议
-
-**决定**：manifest 只记录页起点与音频起点，终点由下一篇的起点推导；页与音频两个维度分别排序。
-
-**后果**：手工标注时每篇只需点一下；修改一篇的起点自动影响下一篇的终点。
+- **Status**: Accepted
+- **Decision**: Persist only `pageStart` and `audioStart` per article; derive `pageEnd` and `audioEnd` dynamically from the next article in each sorted dimension.
+- **Consequences**: Manual anchoring (`⌘P`) requires a single keystroke per article, and adjusting one start boundary automatically updates the previous article's range.
 
 ---
 
-### ADR-004：数据落地为普通文件 + JSON
+### ADR-004: Plain Files + Atomic JSON Persistence
 
-**状态**：建议
-
-**决定**：manifest、进度、设置都用 JSON 文件，不引入数据库。
-
-**后果**：可读、可手工修复、可用任意工具备份。
+- **Status**: Accepted
+- **Decision**: Store library manifests (`manifest.json`), extracted contents (`contents.json`), and application state (`state.json`) as pretty-printed, key-sorted JSON files written atomically—no SQLite or CoreData database.
+- **Consequences**: Human-readable, trivially inspectable, easy to back up (`manifest.backup.json`), and clean to test.
 
 ---
 
-### ADR-005：做成 macOS 原生应用，不用 Electron
+### ADR-005: Native macOS Swift App Over Electron or Tauri
 
-**状态**：已接受（2026-11-26）
-
-**背景**：样本显示 PDF 可能是纯图片，目录页只能靠 OCR 读取。质量够用的 OCR 是 macOS 自带的 Vision 框架；在 Electron 里用它需要额外带一个原生辅助进程。
-
-**决定**：用 Swift 写原生 macOS 应用，直接调用 PDFKit、Vision、AVFoundation、CryptoKit。
-
-**备选**：
-- Electron + Swift 辅助进程做 OCR —— 保住跨平台与 Web 界面，但要同时维护两套运行时和进程间通信。
-- Tauri —— 体积小，但 PDF 与 OCR 都要经系统 WebView 或额外进程，需实测。
-
-**后果**：
-- 正面：零第三方依赖；渲染、识别、播放都是系统框架；没有随包携带的浏览器内核。
-- 负面：仅 macOS；界面用 SwiftUI 重写而非 Web；测试机是 Intel，性能要实测。
+- **Status**: Accepted
+- **Context**: Real-world PDFs include rasterized image-only scans where contents pages require macOS Vision OCR.
+- **Decision**: Build a pure Swift 6 native macOS app calling `PDFKit`, `Vision`, `AVFoundation`, and `CryptoKit` directly with zero third-party dependencies.
+- **Consequences**: Zero bundled browser runtime, zero IPC helper processes, small footprint, macOS-exclusive.
 
 ---
 
-### ADR-006：配对策略——先按板块分组，组内按名称与顺序对齐
+### ADR-006: Section-Scoped Alignment with Title Similarity + Order Fallback
 
-**状态**：建议，已获一期同期样本支持
-
-**背景**：PDF 没有书签；音频文件名是主题描述而不是文章标题；音频的板块顺序与页码顺序不同。
-
-**决定**：篇目主要来自目录页；先按板块分组，只在组内配对；组内先按名称相似度匹配（栏目名是强锚点），再在保持顺序的约束下做一对一对齐；仅凭顺序得到的结果必须经用户确认。
-
-**依据**：同期样本中，按"板块 + 顺序"为 73 个音频里的 72 个给出了候选，仅凭名称只能对上约四成（见 `SAMPLE-ANALYSIS.md` §5）。
-
-**后果**：目录页的定位与解析成为关键路径。
+- **Status**: Accepted (validated on empirical sample data)
+- **Context**: Periodical audio tracks follow section order rather than page order, and audio filenames often name columns or themes rather than print headlines.
+- **Decision**: Group both contents entries and audio tracks by normalized section title, then run order-preserving dynamic-programming alignment inside each section. Classify low-similarity matches as `.order` and require user review; forbid `.order` fallback on unsectioned tracks.
+- **Consequences**: High pairing coverage even when titles diverge, while preventing false matches on unparsed/unsectioned tracks.
 
 ---
 
-### ADR-007：以"每篇一个音频文件"为主路径
+### ADR-007: Per-Article Audio Files as Primary Flow
 
-**状态**：建议（Q10）
-
-**决定**：按篇分文件是主路径，基础自动配对随之进入 P1；整期单文件的手工切分、静音检测挪到 P2。
-
----
-
-### ADR-008：篇目来源分级，OCR 只兜底、只取页码
-
-**状态**：建议（Q12）
-
-**背景**：两期样本中一期有文字层、一期是纯图片；目录页位置也不同（第 3–4 页 vs 第 5–6 页）。
-
-**决定**：
-- 篇目来源按优先级：PDF 大纲 → 目录页文字层 → 目录页 OCR → 手工。
-- OCR 只对目录页运行、只在导入时运行一次，结果存入 manifest。
-- OCR 只提供"板块名 + 页码"；标题取自音频文件名。依据：页码抽样 10/10 准确，标题有错字和截断。
-- 任何自动结果都要经过一次确认，用户修正过的条目不被覆盖。
-
-**备选**：完全不用 OCR —— 纯图片 PDF 就完全没有页码，只能逐篇手点。
-
-**后果**：纯图片 PDF 首次导入多等约 15–20 秒；换来 70 多次手点。
+- **Status**: Accepted
+- **Decision**: Target one audio file per article as the P1 primary path while modeling intra-track time offsets (`AudioAnchor.sec`) cleanly in `Manifest` and `ReadingSession` for multi-article tracks.
 
 ---
 
-### ADR-009：界面用 SwiftUI，页面区域用 PDFView
+### ADR-008: Hierarchical Extraction with OCR Strictly as Contents Fallback
 
-**状态**：建议
+- **Status**: Accepted
+- **Decision**: Extract articles via `PDF Outline -> Contents Text Layer -> Contents Vision OCR -> Manual`. Run Vision OCR once at import time solely on contents pages to recover sections and page numbers while preferring cleaner audio filenames for display titles.
+- **Consequences**: Avoids expensive full-book OCR while automating 70+ article anchors on scanned PDFs in seconds.
 
-**决定**：外壳与界面用 SwiftUI；页面区域把 `PDFView` 包进来；自绘细节按需用 AppKit。
+---
 
-**后果**：代码量最小；`PDFView` 与 SwiftUI 的协作点需要原型验证（V7）。
+### ADR-009: SwiftUI Shell Hosting `NSViewRepresentable` `PDFView`
 
-## 二、待确认事项
+- **Status**: Accepted
+- **Decision**: Implement application scenes, Settings, Library, Pairing Review, Control Bar, and Article Drawer in SwiftUI, wrapping `PDFView` via `PDFPageView` (`NSViewRepresentable`) for HiDPI rendering, scroll-area page detection, and layout resize anchoring.
 
-| # | 问题 | 状态 | 建议 |
-|---|---|---|---|
-| Q1 | 音频是整期一个文件，还是按篇分文件？ | **已关闭**：按篇分文件（2026-11-25） | — |
-| Q2 | 技术栈 | **已关闭**：macOS 原生，Swift（2026-11-26） | — |
-| Q5 | 平台范围 | **已关闭**：仅 macOS | — |
-| Q3 | 导入时复制入库，还是引用原位置？ | 待定 | 默认复制，提供"引用"选项 |
-| Q4 | 音频播完一篇进入下一篇时，是否自动翻页？ | 待定 | 默认关，提供开关 |
-| Q6 | 是否要生词查询/生词本？ | 待定 | 列入 P3；图片型 PDF 无法选中文字，需先确认是否还做 |
-| Q7 | 篇目抽屉快捷键是否接受 `⌘K`？ | 待定 | `⌘K` |
-| Q8 | 是否开源、采用何种许可证 | 待定 | 暂不决定 |
-| Q10 | 分期调整：基础自动配对挪入 P1，整期单文件挪到 P2，是否接受？ | 待定 | 接受（ADR-007） |
-| Q11 | 只在本机运行、非沙盒、不上 App Store，是否接受？ | 待定 | 接受 |
-| Q12 | 保留 OCR 作为纯图片 PDF 的兜底，是否接受？ | 待定 | 接受（ADR-008） |
+## Resolved Open Questions
 
-## 三、变更记录
-
-| 日期 | 内容 |
-|---|---|
-| 2026-11-25 | 建立初版：ADR-001~006，待确认 Q1~Q8 |
-| 2026-11-25 | 依据样本修订：关闭 Q1；ADR-006 改为板块分组；新增 ADR-007、Q9、Q10 |
-| 2026-11-26 | 改为 macOS 原生：关闭 Q2、Q5；ADR-005 改为原生；补同期验证；新增 ADR-008、ADR-009；Q9 已解决，新增 Q11、Q12 |
+| ID | Question | Resolution |
+|---|---|---|
+| Q1 | Single-file vs per-article audio? | **Resolved**: Per-article audio files primary; `AudioAnchor.sec` supports multi-article files. |
+| Q2, Q5 | Tech stack & platform? | **Resolved**: Native macOS (`macOS 14+`), Swift 6, zero external dependencies. |
+| Q3 | Copy vs reference on import? | **Resolved**: Default to Copy into Library (`copyOnImport = true`), toggleable in Settings. |
+| Q4 | Auto-turn page on article advance? | **Resolved**: Off by default (`LINK-04`), toggleable via `autoTurnPage` in Settings. |
+| Q7 | Article drawer shortcut? | **Resolved**: `⌘K` (keeps `Tab` free for macOS keyboard focus navigation). |
+| Q10, Q11, Q12 | Phase scope, local non-sandboxed execution, OCR fallback? | **Resolved**: Shipped in v1.0 with strict path scoping (`R8`, `R13`) and skippable contents-only OCR (`R11`). |

@@ -1,22 +1,33 @@
 import Foundation
 
-/// 可预期、会直接展示给用户的错误。关联值只是路径或名称，仅用于展示。
+/// Recoverable, user-facing errors. Associated values contain only paths, patterns, or messages for display.
 public enum ReadAlongError: Error, LocalizedError, Sendable, Equatable {
     case fileNotFound(String)
     case pdfUnreadable(String)
     case noAudioFiles(String)
     case invalidPattern(String)
     case malformedFile(String)
+    case unsupportedSchema(String, Int)
     case ioFailed(String)
 
     public var errorDescription: String? {
         switch self {
-        case .fileNotFound(let path): "找不到文件：\(path)"
-        case .pdfUnreadable(let path): "无法读取 PDF：\(path)"
-        case .noAudioFiles(let path): "这个文件夹里没有音频文件：\(path)"
-        case .invalidPattern(let pattern): "文件名规则不是合法的正则表达式：\(pattern)"
-        case .malformedFile(let path): "文件内容无法解析：\(path)"
-        case .ioFailed(let message): message
+        case .fileNotFound(let path):
+            "File not found: \(path)"
+        case .pdfUnreadable(let path):
+            "Unable to read PDF: \(path)"
+        case .noAudioFiles(let path):
+            path.isEmpty
+                ? "No supported audio files were found."
+                : "No supported audio files found in folder: \(path)"
+        case .invalidPattern(let pattern):
+            "Invalid filename regular expression: \(pattern)"
+        case .malformedFile(let path):
+            "Corrupted or unsupported file: \(path)"
+        case .unsupportedSchema(let path, let version):
+            "Unsupported manifest schema version (\(version)): \(path)"
+        case .ioFailed(let message):
+            message
         }
     }
 }

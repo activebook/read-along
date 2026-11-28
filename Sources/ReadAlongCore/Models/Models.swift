@@ -1,40 +1,40 @@
 import Foundation
 
-// MARK: - 枚举
+// MARK: - Enumerations
 
-/// 篇目起始页的来源
+/// Origin of an article's starting page.
 public enum PageSource: String, Codable, Sendable, Hashable, CaseIterable {
-    /// PDF 自带书签（大纲）
+    /// Embedded PDF outline (bookmarks).
     case outline
-    /// 目录页文字层
+    /// Text layer of the contents page(s).
     case contents
-    /// 目录页 OCR
+    /// Vision OCR on the contents page(s).
     case contentsOCR = "contents-ocr"
-    /// 用户手工指定（⌘P）
+    /// Manually assigned by the user (e.g. via ⌘P).
     case manual
 }
 
-/// 篇目与音频的配对方式
+/// How an article was paired with an audio track.
 public enum PairingMethod: String, Codable, Sendable, Hashable {
-    /// 名称相似度达标
+    /// Matched by title/descriptor similarity within a section.
     case title
-    /// 仅凭板块内顺序
+    /// Inferred from sequence order within a section.
     case order
-    /// 用户手工关联
+    /// Linked manually by the user.
     case manual
-    /// 从旧版本数据带入
+    /// Carried over from imported/legacy data.
     case imported
 }
 
-/// 这条配对由谁确认
+/// Who confirmed the pairing.
 public enum ConfirmedBy: String, Codable, Sendable, Hashable {
     case auto
     case user
 }
 
-// MARK: - 值对象
+// MARK: - Value Types
 
-/// 音频内的一个时间点（某个音频文件的第几秒）
+/// A point inside an audio file (track ID + offset in seconds).
 public struct AudioAnchor: Codable, Hashable, Sendable {
     public var audioId: String
     public var sec: Double
@@ -45,7 +45,8 @@ public struct AudioAnchor: Codable, Hashable, Sendable {
     }
 }
 
-/// 文件在库里的位置。复制进库时 `file` 是相对读物目录的路径；引用时是绝对路径。
+/// Location of an imported asset. When copied into the library, `file` is relative to the issue directory;
+/// when referenced in place, `file` is an absolute path.
 public struct FileLocation: Codable, Hashable, Sendable {
     public var file: String
     public var isReferenced: Bool
@@ -79,7 +80,15 @@ public struct AudioTrack: Codable, Hashable, Identifiable, Sendable {
     public var title: String?
     public var durationSec: Double?
 
-    public init(id: String, location: FileLocation, sha256: String?, track: Int?, section: String?, title: String?, durationSec: Double?) {
+    public init(
+        id: String,
+        location: FileLocation,
+        sha256: String?,
+        track: Int?,
+        section: String?,
+        title: String?,
+        durationSec: Double?
+    ) {
         self.id = id
         self.location = location
         self.sha256 = sha256
@@ -89,37 +98,57 @@ public struct AudioTrack: Codable, Hashable, Identifiable, Sendable {
         self.durationSec = durationSec
     }
 
-    /// 文件名（含扩展名）
-    public var fileName: String { (location.file as NSString).lastPathComponent }
+    /// Filename including extension (pure Swift, zero Objective-C bridging).
+    public var fileName: String {
+        let path = location.file
+        let trimmed = path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path
+        if let slash = trimmed.lastIndex(of: "/") {
+            return String(trimmed[trimmed.index(after: slash)...])
+        }
+        return trimmed
+    }
 
-    /// 文件名去掉扩展名
-    public var fileStem: String { (fileName as NSString).deletingPathExtension }
+    /// Filename without extension.
+    public var fileStem: String {
+        let name = fileName
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return name }
+        return String(name[..<dot])
+    }
 
-    /// 列表里显示的名字：优先用文件名里解析出的标题
+    /// Preferred display title: parsed title when available, otherwise filename stem.
     public var displayName: String { title ?? fileStem }
 }
 
-/// 一篇可定位的内容：页起点和音频起点二者至少有其一，也可以都有。
+/// An addressable article: has at least a starting page or an audio anchor, and optionally both.
 public struct Article: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var title: String
     public var section: String?
-    /// 目录页上这一条的描述
+    /// Raw descriptor extracted from the contents page.
     public var descriptor: String?
-    /// 起始页（物理页码，从 1 开始）
+    /// Starting physical page number (1-based).
     public var pageStart: Int?
     public var pageSource: PageSource?
     public var audioStart: AudioAnchor?
     public var pairingMethod: PairingMethod?
     public var confidence: Double?
     public var confirmedBy: ConfirmedBy?
-    /// 用户在确认页标记“这不是一篇”
+    /// Marked by the user in pairing review as ignored (not an article).
     public var isIgnored: Bool
 
-    public init(id: String, title: String, section: String? = nil, descriptor: String? = nil,
-                pageStart: Int? = nil, pageSource: PageSource? = nil, audioStart: AudioAnchor? = nil,
-                pairingMethod: PairingMethod? = nil, confidence: Double? = nil,
-                confirmedBy: ConfirmedBy? = nil, isIgnored: Bool = false) {
+    public init(
+        id: String,
+        title: String,
+        section: String? = nil,
+        descriptor: String? = nil,
+        pageStart: Int? = nil,
+        pageSource: PageSource? = nil,
+        audioStart: AudioAnchor? = nil,
+        pairingMethod: PairingMethod? = nil,
+        confidence: Double? = nil,
+        confirmedBy: ConfirmedBy? = nil,
+        isIgnored: Bool = false
+    ) {
         self.id = id
         self.title = title
         self.section = section
@@ -135,13 +164,15 @@ public struct Article: Codable, Hashable, Identifiable, Sendable {
 
     public var hasAudio: Bool { audioStart != nil }
 
-    /// 未经用户确认的配对
+    /// Pairing has not yet been confirmed by the user.
     public var needsConfirmation: Bool { confirmedBy != .user }
 }
 
-// MARK: - 读物清单
+// MARK: - Issue Manifest
 
-/// 一个读物的全部持久化数据：PDF、音频、篇目。只存每篇的起点，终点由相邻篇目推导。
+/// Complete persisted metadata for an issue: PDF, audio tracks, and articles.
+/// Only start anchors are stored; end bounds and sorted views are precomputed in `DerivedIndex`
+/// so all UI queries run in $O(1)$ / linear scan without re-sorting.
 public struct Manifest: Codable, Hashable, Sendable {
     public static let currentSchemaVersion = 1
 
@@ -150,17 +181,27 @@ public struct Manifest: Codable, Hashable, Sendable {
     public var title: String
     public var createdAt: Date
     public var modifiedAt: Date
-    public var pdf: PDFReference
-    /// 目录页的物理页码（用于“跳到目录”与排查）
+    public var pdf: PDFReference { didSet { rebuildIndex() } }
+    /// 1-based physical page numbers of the detected contents pages.
     public var contentsPages: [Int]
-    public var audio: [AudioTrack]
-    public var articles: [Article]
-    /// 用户主动从篇目上摘下来的音频。重建配对时不再自动配回去，留在“未分配”里等人处理。
+    public var audio: [AudioTrack] { didSet { rebuildIndex() } }
+    public var articles: [Article] { didSet { rebuildIndex() } }
+    /// Audio IDs explicitly unlinked by the user so re-pairing keeps them unassigned.
     public var releasedAudioIDs: [String]
 
-    public init(id: String, title: String, createdAt: Date = Timestamp.now(), modifiedAt: Date = Timestamp.now(),
-                pdf: PDFReference, contentsPages: [Int] = [], audio: [AudioTrack] = [], articles: [Article] = [],
-                releasedAudioIDs: [String] = []) {
+    private var index: DerivedIndex
+
+    public init(
+        id: String,
+        title: String,
+        createdAt: Date = Timestamp.now(),
+        modifiedAt: Date = Timestamp.now(),
+        pdf: PDFReference,
+        contentsPages: [Int] = [],
+        audio: [AudioTrack] = [],
+        articles: [Article] = [],
+        releasedAudioIDs: [String] = []
+    ) {
         self.schemaVersion = Self.currentSchemaVersion
         self.id = id
         self.title = title
@@ -171,9 +212,9 @@ public struct Manifest: Codable, Hashable, Sendable {
         self.audio = audio
         self.articles = articles
         self.releasedAudioIDs = releasedAudioIDs
+        self.index = DerivedIndex(pdf: pdf, audio: audio, articles: articles)
     }
 
-    // 后加的字段在旧数据里缺失时取默认值
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, id, title, createdAt, modifiedAt, pdf, contentsPages, audio, articles, releasedAudioIDs
     }
@@ -185,98 +226,178 @@ public struct Manifest: Codable, Hashable, Sendable {
         title = try values.decode(String.self, forKey: .title)
         createdAt = try values.decode(Date.self, forKey: .createdAt)
         modifiedAt = try values.decode(Date.self, forKey: .modifiedAt)
-        pdf = try values.decode(PDFReference.self, forKey: .pdf)
+        let decodedPDF = try values.decode(PDFReference.self, forKey: .pdf)
+        pdf = decodedPDF
         contentsPages = try values.decodeIfPresent([Int].self, forKey: .contentsPages) ?? []
-        audio = try values.decodeIfPresent([AudioTrack].self, forKey: .audio) ?? []
-        articles = try values.decodeIfPresent([Article].self, forKey: .articles) ?? []
+        let decodedAudio = try values.decodeIfPresent([AudioTrack].self, forKey: .audio) ?? []
+        audio = decodedAudio
+        let decodedArticles = try values.decodeIfPresent([Article].self, forKey: .articles) ?? []
+        articles = decodedArticles
         releasedAudioIDs = try values.decodeIfPresent([String].self, forKey: .releasedAudioIDs) ?? []
+        index = DerivedIndex(pdf: decodedPDF, audio: decodedAudio, articles: decodedArticles)
     }
 
-    // MARK: 查询
+    public static func == (lhs: Manifest, rhs: Manifest) -> Bool {
+        lhs.schemaVersion == rhs.schemaVersion
+            && lhs.id == rhs.id
+            && lhs.title == rhs.title
+            && lhs.createdAt == rhs.createdAt
+            && lhs.modifiedAt == rhs.modifiedAt
+            && lhs.pdf == rhs.pdf
+            && lhs.contentsPages == rhs.contentsPages
+            && lhs.audio == rhs.audio
+            && lhs.articles == rhs.articles
+            && lhs.releasedAudioIDs == rhs.releasedAudioIDs
+    }
 
-    public func article(id: String) -> Article? { articles.first { $0.id == id } }
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(schemaVersion)
+        hasher.combine(id)
+        hasher.combine(title)
+        hasher.combine(createdAt)
+        hasher.combine(modifiedAt)
+        hasher.combine(pdf)
+        hasher.combine(contentsPages)
+        hasher.combine(audio)
+        hasher.combine(articles)
+        hasher.combine(releasedAudioIDs)
+    }
 
-    public func track(id: String) -> AudioTrack? { audio.first { $0.id == id } }
+    private mutating func rebuildIndex() {
+        index = DerivedIndex(pdf: pdf, audio: audio, articles: articles)
+    }
+
+    // MARK: Queries
+
+    public func article(id: String) -> Article? { index.articleByID[id] }
+
+    public func track(id: String) -> AudioTrack? { index.trackByID[id] }
 
     public func track(named fileName: String) -> AudioTrack? {
         audio.first { $0.location.file == fileName }
     }
 
-    /// 不被忽略的篇目，按阅读顺序：先按起始页，没有页的排在后面并按音频顺序
-    public var visibleArticles: [Article] { orderedArticles.filter { !$0.isIgnored } }
+    /// Non-ignored articles in reading order: sorted by start page, with page-less items trailing in audio order.
+    public var visibleArticles: [Article] { index.visibleArticles }
 
-    public var orderedArticles: [Article] {
-        articles.enumerated()
-            .sorted { lhs, rhs in
-                let a = sortKey(lhs.element), b = sortKey(rhs.element)
-                return a != b ? a < b : lhs.offset < rhs.offset
-            }
-            .map(\.element)
-    }
+    public var orderedArticles: [Article] { index.orderedArticles }
 
-    /// (起始页, 音频序号, 下标)；缺省值足够大，保证“没有页/没有音频”的排在后面
-    private func sortKey(_ article: Article) -> (page: Int, audio: Int) {
-        (article.pageStart ?? Int.max, article.audioStart.flatMap { audioIndex[$0.audioId] } ?? Int.max)
-    }
+    /// Audio playback order: track number first, then title and filename.
+    public var orderedAudio: [AudioTrack] { index.orderedAudio }
 
-    /// 音频播放顺序：先按编号，再按标题
-    public var orderedAudio: [AudioTrack] {
-        audio.sorted { lhs, rhs in
-            let a = (lhs.track ?? Int.max, lhs.title ?? "", lhs.fileName)
-            let b = (rhs.track ?? Int.max, rhs.title ?? "", rhs.fileName)
-            return a < b
-        }
-    }
+    // MARK: Derived Ranges
 
-    private var audioIndex: [String: Int] {
-        Dictionary(uniqueKeysWithValues: orderedAudio.enumerated().map { ($1.id, $0) })
-    }
-
-    // MARK: 推导范围
-
-    /// 这一篇的最后一页 = 下一篇有页码的篇目的起始页减 1；没有下一篇就是 PDF 最后一页
+    /// Last physical page of `article`: one before the next visible article's `pageStart`, or `pdf.pageCount`.
     public func pageEnd(of article: Article) -> Int? {
-        guard let start = article.pageStart else { return nil }
-        let next = orderedArticles.compactMap(\.pageStart).first { $0 > start }
-        return (next ?? pdf.pageCount + 1) - 1
+        guard !article.isIgnored else { return nil }
+        return index.pageEndByID[article.id]
     }
 
-    /// 这一篇音频的终点 = 同一音频里下一篇的起点；否则是本文件的时长
+    /// End anchor of `article`'s audio segment: the next visible article's start within the same track, or track duration.
     public func audioEnd(of article: Article) -> AudioAnchor? {
-        guard let start = article.audioStart, let duration = track(id: start.audioId)?.durationSec else { return nil }
-        let order = orderedAudio.map(\.id)
-        guard let index = order.firstIndex(of: start.audioId) else { return nil }
-        let later = orderedArticles.filter { a in
-            guard let anchor = a.audioStart else { return false }
-            guard let i = order.firstIndex(of: anchor.audioId) else { return false }
-            return i > index || (i == index && anchor.sec > start.sec)
+        guard !article.isIgnored,
+              let start = article.audioStart,
+              let duration = track(id: start.audioId)?.durationSec,
+              let startIndex = index.audioOrderByID[start.audioId]
+        else { return nil }
+
+        let nextInOrder = index.visibleArticles.compactMap { candidate -> (anchor: AudioAnchor, trackOrder: Int)? in
+            guard let anchor = candidate.audioStart,
+                  let trackOrder = index.audioOrderByID[anchor.audioId],
+                  trackOrder > startIndex || (trackOrder == startIndex && anchor.sec > start.sec)
+            else { return nil }
+            return (anchor, trackOrder)
+        }.min { lhs, rhs in
+            (lhs.trackOrder, lhs.anchor.sec) < (rhs.trackOrder, rhs.anchor.sec)
         }
-        if let nextFile = later.min(by: { lhs, rhs in
-            (order.firstIndex(of: lhs.audioStart!.audioId)!, lhs.audioStart!.sec)
-                < (order.firstIndex(of: rhs.audioStart!.audioId)!, rhs.audioStart!.sec)
-        }), let anchor = nextFile.audioStart, anchor.audioId == start.audioId {
-            return anchor
+        if let next = nextInOrder, next.anchor.audioId == start.audioId {
+            return next.anchor
         }
         return AudioAnchor(audioId: start.audioId, sec: duration)
     }
 
-    /// 起始页包含这一页的篇目
+    /// Visible article whose derived page range contains `page`.
     public func article(containingPage page: Int) -> Article? {
-        orderedArticles.first { article in
-            guard let start = article.pageStart else { return false }
-            return (start...(pageEnd(of: article) ?? start)).contains(page)
-        }
+        index.pagedArticles.first { $0.range.contains(page) }?.article
     }
 
-    /// 按“板块”分组，顺序沿用阅读顺序里的首次出现
-    public var sections: [(title: String?, articles: [Article])] {
-        var order: [String?] = []
-        var groups: [String?: [Article]] = [:]
-        for article in visibleArticles {
-            let key = article.section
-            if groups[key] == nil { order.append(key) }
-            groups[key, default: []].append(article)
+    /// Visible articles grouped by section, preserving section order of first appearance.
+    public var sections: [(title: String?, articles: [Article])] { index.sections }
+}
+
+// MARK: - Derived Index
+
+private struct DerivedIndex: Sendable {
+    let orderedAudio: [AudioTrack]
+    let trackByID: [String: AudioTrack]
+    let audioOrderByID: [String: Int]
+    let orderedArticles: [Article]
+    let visibleArticles: [Article]
+    let articleByID: [String: Article]
+    let pageEndByID: [String: Int]
+    let pagedArticles: [(range: ClosedRange<Int>, article: Article)]
+    let sections: [(title: String?, articles: [Article])]
+
+    init(pdf: PDFReference, audio: [AudioTrack], articles: [Article]) {
+        let decoratedAudio = audio.map { track in
+            (track: track, key: (track.track ?? Int.max, track.title ?? "", track.fileName))
+        }.sorted { lhs, rhs in
+            lhs.key < rhs.key
         }
-        return order.map { ($0, groups[$0] ?? []) }
+        let sortedAudio = decoratedAudio.map(\.track)
+        self.orderedAudio = sortedAudio
+        self.trackByID = Dictionary(audio.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let orderMap = Dictionary(
+            sortedAudio.enumerated().map { ($1.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        self.audioOrderByID = orderMap
+
+        let decoratedArticles = articles.enumerated().map { offset, article in
+            let pageKey = article.pageStart ?? Int.max
+            let audioKey = article.audioStart.flatMap { orderMap[$0.audioId] } ?? Int.max
+            return (article: article, key: (pageKey, audioKey, offset))
+        }.sorted { lhs, rhs in
+            lhs.key < rhs.key
+        }
+        let sortedArticles = decoratedArticles.map(\.article)
+        self.orderedArticles = sortedArticles
+        let visible = sortedArticles.filter { !$0.isIgnored }
+        self.visibleArticles = visible
+        self.articleByID = Dictionary(articles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+        // Single O(N) reverse pass derives pageEnd for all visible articles simultaneously.
+        var pageEnds: [String: Int] = [:]
+        pageEnds.reserveCapacity(visible.count)
+        var lastSeenStart: Int?
+        var nextDistinctStart: Int?
+        for article in visible.reversed() {
+            guard let start = article.pageStart else { continue }
+            if let last = lastSeenStart, start < last {
+                nextDistinctStart = last
+            }
+            lastSeenStart = start
+            pageEnds[article.id] = max(start, (nextDistinctStart ?? pdf.pageCount + 1) - 1)
+        }
+        self.pageEndByID = pageEnds
+
+        var paged: [(range: ClosedRange<Int>, article: Article)] = []
+        paged.reserveCapacity(visible.count)
+        var sectionOrder: [String?] = []
+        var sectionGroups: [String?: [Article]] = [:]
+
+        for article in visible {
+            if let start = article.pageStart {
+                let end = pageEnds[article.id] ?? start
+                if start <= end {
+                    paged.append((start...end, article))
+                }
+            }
+            let key = article.section
+            if sectionGroups[key] == nil { sectionOrder.append(key) }
+            sectionGroups[key, default: []].append(article)
+        }
+        self.pagedArticles = paged
+        self.sections = sectionOrder.map { ($0, sectionGroups[$0] ?? []) }
     }
 }

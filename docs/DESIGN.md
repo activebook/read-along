@@ -1,184 +1,169 @@
-# 设计文档
+# Product & Interaction Design
 
-状态：草案 v0.3 · 2026-11-26 · 待确认项见 `DECISIONS.md`，样本依据见 `SAMPLE-ANALYSIS.md`
+Status: v1.0 · 2026-11-26 · Decision log in [DECISIONS.md](DECISIONS.md), empirical basis in [SAMPLE-ANALYSIS.md](SAMPLE-ANALYSIS.md)
 
-## 1. 要解决的问题
+## 1. Problem Statement
 
-读英文刊物或文献时，"看"和"听"分属两个软件：要切窗口、抢焦点，还要在几小时的音频里找某一篇。目标是让音频像画外音一样跟着阅读走，而不是一个需要被操作的"第二个软件"。
+When reading periodicals or books paired with audio narration, readers usually split their workflow across two applications: a PDF viewer and a media player. Switching windows, losing keyboard focus, and hunting through dozens of audio files breaks concentration. ReadAlong treats narration audio as an integrated voiceover attached directly to the reading canvas rather than a separate window to manage.
 
-## 2. 目标与非目标
+## 2. Goals & Non-Goals
 
-**目标**
+**Goals**
 
-- G1 单窗口完成"看 + 听"。
-- G2 不牺牲可读性：PDF 正文尺寸优先于一切界面元素。
-- G3 打开即续读：页码与音频位置一起恢复。
-- G4 篇目即时间轴：点一篇，页面和音频同时到位。
-- G5 导入成本趋近于零；配对只做一次，之后不再打扰。
+- **G1**: Complete read + listen workflow inside a single macOS window.
+- **G2**: Never sacrifice legibility: PDF content area takes precedence over every UI chrome element.
+- **G3**: Instant resume: page number and audio timestamp restore together per issue.
+- **G4**: Article-indexed timeline: selecting an article aligns both page and audio track.
+- **G5**: Near-zero import friction: verify pairings once, never interrupt again.
 
-**非目标**
+**Non-Goals**
 
-- N1 不重排 PDF，不做流式排版。
-- N2 不生成音频（TTS）。
-- N3 不做账号、云同步、多设备。
-- N4 不处理 DRM 文件。
-- N5 不做批注/笔记系统（生词查询列为后续可选项）。
-- N6 不做句级/词级高亮跟读（需要强制对齐，另立项）。
-- N7 不给图片型 PDF 做全文 OCR（只识别目录页）。
+- **N1**: No PDF reflow or EPUB conversion.
+- **N2**: No TTS audio generation.
+- **N3**: No accounts, cloud sync, or multi-device backend.
+- **N4**: No DRM decryption.
+- **N5**: No annotation or note-taking suite.
+- **N6**: No word-level/sentence-level forced alignment karaoke highlighting.
+- **N7**: No full-document OCR on scanned PDFs (OCR is strictly limited to contents pages).
 
-## 3. 场景
+## 3. Core User Scenarios
 
-| 场景 | 用户在做什么 | 设计要保证 |
+| Scenario | User Intent | Design Guarantee |
 |---|---|---|
-| S1 精读 | 眼看、耳听，同速前进 | 正文足够大；控制不抢焦点 |
-| S2 回看 | 翻回去看图表或上一段 | 音频继续播，不被打断 |
-| S3 只听 | 视线离开屏幕 | 不切窗口也能暂停/继续 |
-| S4 跳篇 | 今天只看某两篇 | 一两次点击到位 |
-| S5 首次导入 | 导入新一期，PDF 与音频可能不在一处 | 分两次导入也顺畅；等待有进度、可跳过；确认一步即可 |
+| S1 Deep Reading | Read and listen at the same pace | Maximum page size; playback controls never steal focus |
+| S2 Review & Reference | Flip back to inspect a chart or earlier page | Audio continues uninterrupted |
+| S3 Audio-Only Focus | Look away from the screen while listening | Toggle pause/resume immediately without switching windows |
+| S4 Selective Jumping | Jump straight to specific articles | Reach page and track in 1–2 clicks or shortcuts |
+| S5 Flexible Import | Import a new issue whose PDF and audio live in different folders | Supports importing PDF first and audio later; progress visible and skippable |
 
-## 4. 设计原则
+## 4. Design Principles
 
-1. **页面优先。** 界面元素都在争抢正文的尺寸，新增任何元素都要先回答"它占的面积从哪来"。
-2. **音频是画外音。** 播放器不是面板，是页面底部的一条边。
-3. **默认不打断。** 翻页是阅读行为，不是播放指令。
-4. **联动只响应明确的跳转意图。** 点篇目、按"上一篇/下一篇"是跳转；翻页不是。
-5. **渐进披露。** 篇目列表平时收起，要用时一步呼出。
-6. **零配置可用，但一切可改。**
-7. **机器拿不准就问，但只问一次。** 自动结果按把握程度分级展示，修正结果记住。
-8. **等待必须可见、可跳过。** 任何超过一秒的处理都显示进度。
+1. **Page First**: Every chrome element competes with reading space. New controls must justify their footprint.
+2. **Audio as Voiceover**: The player is a thin edge strip along the bottom, not a heavy sidebar or floating console.
+3. **Never Interrupt**: Turning pages is a reading action, not a playback command.
+4. **Sync Only on Explicit Jumps**: Clicking an article or pressing Previous/Next Article moves both dimensions; scrolling or flipping pages moves only the page.
+5. **Progressive Disclosure**: The article drawer remains hidden until summoned (`⌘K`).
+6. **Zero-Config Defaults, Fully Editable**: Works out of the box while allowing every pairing, title, and page anchor to be corrected.
+7. **Ask Once When Uncertain**: Flag sequence-inferred pairings visibly, and preserve every user correction permanently.
+8. **Visible & Skippable Latency**: Any task exceeding one second displays progress and supports cancellation or skipping.
 
-## 5. 布局
+## 5. Layout Specification
 
-参考稿：`assets/mock-reading-state.png`（已确认的方向）。
+Reference mockup: [assets/mock-reading-state.png](assets/mock-reading-state.png).
 
-![阅读态参考稿](assets/mock-reading-state.png)
+![Reading state mockup](assets/mock-reading-state.png)
 
-| 区域 | 规格 | 约束 |
+| Region | Specification | Constraint |
 |---|---|---|
-| 阅读区 | 横向铺满窗口，页面左右留白 ≤ 48px | 控制栏可见时，阅读区面积 ≥ 窗口 90%（UI-01） |
-| 控制栏 | 高 40px，贴底横跨整宽 | 只放：播放/暂停、进度条、时间码、当前篇目、倍速、上一篇/下一篇、篇目入口 |
-| 篇目抽屉 | 浮层，宽 ≤ 320px，半透明深色底 | 不挤压阅读区；按板块分组；选完或按 Esc 自动收起 |
-| 标题栏 | 系统标题栏 | 全屏时隐藏；菜单栏里能看到全部快捷键 |
+| Reading Canvas | Edge-to-edge PDF view | Reading area occupies ≥ 90% of window area when control bar is visible (`UI-01`) |
+| Control Bar | 40px height, bottom-docked full width | Play/Pause, active article indicator, ±10s skip, prev/next article, scrubber, clock, speed, drawer button |
+| Article Drawer | Floating overlay, width ≤ 320px (300px), dark translucent backing | Never shrinks or reflows the PDF canvas; grouped by section; auto-scrolls to the current page's article on open (falling back to playing audio) and distinguishes current-page vs. playing-audio rows; closes on select, outside click, or `Esc` |
+| Title Bar | Native macOS window title bar + compact toolbar | Hidden in full screen; full shortcut set visible in menu bar |
 
-**适应方式**：适合宽度（默认）/ 适合页面 / 自定义 50%–300%。放大到超出视口后，页面内滚动用触控板，翻页用键盘。
+**Zoom Modes**: Fit Width (default), Fit Page, and Custom 50%–300%. When zoomed beyond the viewport, trackpad pans within the page while arrow keys turn pages.
 
-**控制栏自动隐藏**：播放中且指针静止 3 秒，控制栏淡出，只留一条半透明进度线；指针移动或暂停时恢复。暂停状态下常驻显示。
+**Control Bar Auto-Hide**: During playback, after 3 seconds (configurable) of pointer inactivity, the control bar fades out into a subtle 2px progress line. Moving the pointer, opening the drawer, scrubbing, or pausing restores it. When an issue has no audio, the control bar is hidden.
 
-## 6. 界面状态
+## 6. UI States
 
 ```mermaid
 stateDiagram-v2
-    [*] --> 空
-    空 --> 导入中: 拖入文件或文件夹
-    导入中 --> 配对确认: 含音频且未确认过
-    导入中 --> 阅读: 无音频，或已确认过
-    配对确认 --> 阅读: 确认 / 跳过
-    阅读 --> 导入中: 添加音频目录
-    阅读 --> 配对确认: 文件变更，或手动重新配对
+    [*] --> Library
+    Library --> Importing: Drop files or folders
+    Library --> ChoosingPDF: Multiple PDFs dropped
+    ChoosingPDF --> Importing: Select target PDF
+    Importing --> PairingReview: Audio present & unconfirmed pairings
+    Importing --> Reading: No audio or already confirmed
+    PairingReview --> Reading: Confirm / Skip
+    Reading --> Importing: Add audio or extract contents pages
+    Reading --> PairingReview: Review pairing or PDF changed on disk
 ```
 
-### 6.1 空状态
+### 6.1 Library State
 
-只有一句话和一个投放区："把 PDF 拖到这里"。同时提供"选择文件 / 选择文件夹"。音频可以之后再加，这里不强迫一次给齐。
+When empty, presents a clear drop zone ("Drop a PDF Here") alongside "Choose Files or Folder…". When populated, lists issues with page/article/audio counts, last-read badge, saved page progress, and quick actions (Open, Review Pairing, Rename, Show in Finder, Remove from Library).
 
-### 6.2 导入中
+### 6.2 Importing State
 
-显示识别结果与进度：找到了几个 PDF、几个音频、识别出的读物标题（可改）、有几个音频文件名无法识别。
+Displays live stage and determinate track progress, plus **"Skip OCR for Now"** during slow scanned-PDF recognition and **"Cancel Import"** at any step. If multiple PDFs exist in a dropped folder, prompts the user to select one rather than guessing.
 
-- 有文字层的 PDF：几乎瞬间完成。
-- 图片型 PDF：显示"正在识别目录（第 x 页）"，约 15–20 秒，**提供"跳过，稍后再说"**。
+### 6.3 Pairing Review State
 
-一个文件夹里有多个 PDF 时，让用户选其一，不擅自合并。
+A one-time confirmation workspace grouped by section:
 
-### 6.3 配对确认
+- **Matched / Suggested**: Shows status badge (`By order` in accent color, `Suggested` in amber, or `Confirmed`), article title, editable start page field, audio selector menu, and Ignore button. Clicking a pending badge confirms that pairing immediately.
+- **Unmatched Articles**: Can be linked to any track via dropdown menu or drag-and-drop, assigned a page number, or ignored.
+- **Unassigned Audio**: Listed below sections; tracks can be dragged directly onto any article row or assigned from a menu.
+- **Batch Adjustments**: Includes `−1` / `+1` Page Offset buttons and **Contents Pages…** to extract from explicit page numbers.
 
-一次性界面，之后不再出现。**按板块分组**，每组内三行式呈现：
+### 6.4 Reading State
 
-- **已匹配**：每行显示"音频标题 · 第 x 页"。名称对上的直接勾选；仅凭顺序推断的带一个待确认标记，需要用户点一下。
-- **未匹配的篇目**：可把音频拖上来关联，或标记"无音频"。
-- **未分配的音频**（含文件名无法识别的）：可拖给某个篇目，或忽略。
+Distraction-free PDF canvas plus the 40px bottom bar.
 
-页码来自目录（文字层或 OCR），标题来自音频文件名——两者在这一行里合到一起。
+- **Off-Article Indicator (`LINK-05`)**: When the viewed page falls outside the playing article's page range, an accent dot appears beside the bar title; clicking the title (or pressing `⌘J`) returns to the last-viewed page of the playing article without disturbing audio.
+- **Missing Start Page (`LINK-06`)**: Jumping to an audio-only article plays the audio and shows a non-blocking pill reminding the user to scroll to its first page and press `⌘P`.
 
-底部两个动作：**确认**、**跳过配对**。
+## 7. Interaction & Shortcuts
 
-整期只有一个音频文件时（备选路径，P2），退化为"边听边标起点"。
+### 7.1 Keyboard Shortcuts
 
-### 6.4 阅读
-
-默认全无干扰：页面 + 一条控制栏。空格播放/暂停，←/→ 翻页，⌘K 呼出篇目。
-
-**"音频在本篇，页面不在"**：当前页不在音频所属篇目的页范围内时，控制栏上的篇目标题出现一个提示点，点击回到该篇（规则见 SPEC LINK-05）。
-
-**"这篇还不知道在第几页"**：按了跳转但该篇没有页起点时，只播放音频，并在控制栏提示"翻到这一篇的开头后按 ⌘P"。按下即记住（PAIR-04）。
-
-## 7. 交互规则
-
-### 7.1 快捷键
-
-| 键 | 动作 | 备注 |
+| Key | Action | Notes |
 |---|---|---|
-| `Space` | 播放 / 暂停 | 焦点在输入框时不生效；永不滚动页面 |
-| `←` / `→`、`PageUp` / `PageDown` | 上一页 / 下一页 | 不影响音频 |
-| `⌘←` / `⌘→` | 音频后退 / 前进 10 秒 | |
-| `⇧⌘←` / `⇧⌘→` | 上一篇 / 下一篇 | 页面与音频同时跳到该篇起点 |
-| `⌘K` | 篇目抽屉 | Esc 收起 |
-| `⌘P` | 把当前页设为当前篇目的起始页 | 需先选定篇目 |
-| `⌘+` / `⌘−` / `⌘0` | 放大 / 缩小 / 复位 | |
-| `⌘O` | 导入 | |
-| `⌃⌘F` | 全屏 | 系统默认 |
+| `Space` | Play / Pause | Suspended inside text fields; never scrolls the page |
+| `←` / `→`, `PageUp` / `PageDown` | Previous / Next page | Does not seek audio |
+| `⌘G` | Go to Page… | Prompts for 1-based page number |
+| `⌘←` / `⌘→` | Back / Forward 10 seconds | Clamped to track bounds |
+| `⇧⌘←` / `⇧⌘→` | Previous / Next playable article | Aligns both page and audio |
+| `⌘J` | Return to playing article | Restores page without altering audio |
+| `⌘K` / `Esc` | Toggle / Close Articles drawer | `Tab` reserved for accessibility focus traversal |
+| `⌘P` | Set current page as article start | Updates manifest immediately |
+| `⇧⌘N` | Create new article at current page | Prompts for title |
+| `⌘=` / `⌘-` / `⌘0` / `⌘9` | Zoom In / Out / Fit Width / Fit Page | — |
+| `⌘O` / `⇧⌘O` | Import PDF or Audio / Add Audio | — |
+| `⇧⌘L` | Back to Library | — |
+| `⌃⌘F` | Toggle Full Screen | Standard macOS shortcut |
+| `⌘,` | Open Settings | General, Reading & Audio, Matching |
 
-> 讨论中曾提过用 `Tab` 呼出抽屉。`Tab` 是系统的焦点遍历键，占用它会破坏键盘可达性，规范改为 `⌘K`。
+### 7.2 Synchronization Matrix
 
-### 7.2 联动规则
-
-| 用户动作 | 音频 | 页面 |
+| User Action | Audio | Page |
 |---|---|---|
-| 翻页 | 不变 | 变 |
-| 拖动进度条 | 跳到该位置 | 不变 |
-| 上一篇 / 下一篇 | 跳到该篇起点 | 跳到该篇起始页（有页起点时） |
-| 在抽屉里点一篇 | 跳到该篇起点 | 跳到该篇起始页（有页起点时） |
-| 点"回到本篇" | 不变 | 跳到该篇内上次看过的页，没有则起始页 |
-| `⌘P` | 不变 | 不变，只记录 |
-| 一篇播完进入下一篇 | 继续 | 默认不动（Q4） |
+| Turn / scroll page | Unchanged | Moves |
+| Scrub progress slider | Seeks | Unchanged |
+| Previous / Next article | Jumps to article start | Jumps to start page (if set) |
+| Click article in drawer | Jumps to article start | Jumps to start page (if set) |
+| Click "Return to playing article" (`⌘J`) | Unchanged | Jumps to last-viewed page in article |
+| Press `⌘P` | Unchanged | Unchanged (records start page) |
+| Audio crosses into next article | Continues | Unchanged by default (optional setting `autoTurnPage`) |
 
-## 8. 视觉
+## 8. Visual Design
 
-| 用途 | 值 | 说明 |
+| Token | Value | Usage |
 |---|---|---|
-| 窗口底色 | `#1E1E1E` | 深灰，衬托纸张 |
-| 纸张底色 | `#F5F1E8` | 仅用于界面自身元素；PDF 页面按原样显示 |
-| 强调色 | 暗红（暂定 `#8C2F39`） | 只用于播放按钮、进度条已完成段、待确认标记 |
-| 强调色使用上限 | — | 同屏不超过两处 |
+| Window Background | `#1E1E1E` | Neutral dark canvas framing pages |
+| Paper Reference | `#F5F1E8` | Design reference tint; PDFs render unaltered |
+| Accent Color | `#8C2F39` | Play button, active progress, pending-order indicator |
+| Panel Overlay | `#181818` @ 92% opacity | Ensures white text stays crisp over white PDF pages |
 
-字体：界面用系统字体；时间码用等宽；PDF 内字体不干预。界面跟随系统的浅色/深色外观，PDF 页面不变。
+Typography uses native macOS system fonts, with monospaced tabular digits for clocks and zoom readouts.
 
-## 9. 被否决的方案
+## 9. Rejected Alternatives
 
-**右侧常驻篇目栏（v1 稿）** —— 否决。刊物一页两三栏、字号很小，常驻侧栏会直接压缩正文宽度与字号。改为浮层抽屉。
+- **Persistent Right Sidebar**: Rejected because multi-column periodicals lose too much width on 13-inch screens. Replaced with a floating drawer (`⌘K`).
+- **Single-File Manual Timestamping as Primary Flow**: Rejected because real audio releases are split per article (70+ MP3s per issue).
+- **Electron**: Rejected to avoid bundling Chromium alongside a Swift helper binary for offline Vision OCR.
 
-**整期单文件、靠手工标注起点作为主路径** —— 否决。样本显示音频是按篇分文件，手工标注 70 多次没有必要。单文件路径保留为备选。
+## 10. Edge Cases & Error Handling
 
-**用 Electron 做** —— 否决。纯图片 PDF 的目录只能靠系统自带的 OCR 读取，在 Electron 里要多带一个原生辅助进程；自用、仅 macOS，原生更直接。
-
-## 10. 异常与边界的体验
-
-| 情况 | 处理 |
+| Edge Case | Handling |
 |---|---|
-| PDF 是纯图片、没有文字层 | 走目录页 OCR；显示进度、可跳过；文字不可选中复制 |
-| PDF 有文字层 | 直接读目录文字，不触发 OCR |
-| 目录页位置每期不同 | 自动在前几页里找；找不到时让用户指定，或手工建篇目 |
-| OCR 认错了页码 | 确认页里可直接改页码；阅读中可用 `⌘P` 重设 |
-| 音频文件名无法识别 | 列入"未分配"，由用户拖给篇目或忽略 |
-| 音频与 PDF 不是同一期 | 无法可靠判断；在配对确认页展示两边的刊物日期与文件修改日期，让用户自己看 |
-| 音频比篇目多或少 | 多出的归入"未分配"，缺的归入"未匹配"，都可忽略 |
-| 板块名两边写法不同（`&` 与 `and`） | 用别名表归一；别名表可在设置里增补 |
-| 目录页码与实际页差一个固定偏移 | 提供"整体偏移 ±N 页"的校正 |
-| 文件被移动或修改（哈希变化） | 提示并重新进入配对确认，用户修正过的条目保持不动，旧 manifest 保留备份 |
-| 页面被放得很大 | 页内滚动用触控板，翻页用键盘，二者互不干扰 |
-| 图片型 PDF 放大后发软 | 受原图分辨率限制，界面不做补偿 |
-| 没有音频 | 作为纯阅读器使用，控制栏隐藏；随时可补音频目录 |
-
-## 11. 待确认
-
-见 `DECISIONS.md`：Q3（入库方式）、Q4（音频跨篇是否自动翻页）、Q6（生词查询）、Q7（抽屉快捷键）、Q10（分期调整）、Q11（非沙盒本机运行）、Q12（保留 OCR 兜底）。
+| Image-only PDF (no text layer) | Scans early pages via Vision OCR once during import; progress visible and skippable |
+| Selectable-text PDF | Reads PDF text layer directly without triggering OCR |
+| Varying contents page positions | Scans early pages dynamically; manual page specification available (`Contents Pages…`) |
+| Misread OCR page number | Editable inline in Pairing Review or live while reading via `⌘P` |
+| Unparseable audio filename | Preserved as an unassigned audio track for manual assignment |
+| Mismatched article/track counts | Unmatched articles and unassigned tracks are surfaced separately; neither is dropped |
+| Section spelling variations (`&` vs `and`) | Normalized automatically; custom aliases configurable in Settings |
+| Systematic page offset | `−1` / `+1` batch page offset buttons in Pairing Review |
+| Modified file on disk (hash mismatch) | Automatic backup (`manifest.backup.json`) and re-review preserving user-confirmed edits |
+| PDF without audio | Hides bottom control bar; audio can be added anytime via `⌘O` / `⇧⌘O` |

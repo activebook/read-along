@@ -1,11 +1,11 @@
 import Foundation
 
-/// 应用只写两处：用户看得见的读物库目录，和应用数据目录（进度、设置）。
-/// 样本或下载目录永远是只读的。
+/// ReadAlong writes only to two directories: the user-visible library directory and Application Support.
+/// Original files outside these directories remain strictly read-only.
 public struct AppPaths: Hashable, Sendable {
-    /// 默认 `~/Documents/ReadAlong/<读物ID>/{manifest.json, x.pdf, audio/}`
+    /// Default: `~/Documents/ReadAlong/<issueID>/{manifest.json, <file>.pdf, audio/}`
     public let libraryDirectory: URL
-    /// 默认 `~/Library/Application Support/ReadAlong/`
+    /// Default: `~/Library/Application Support/ReadAlong/`
     public let applicationSupportDirectory: URL
 
     public init(libraryDirectory: URL, applicationSupportDirectory: URL) {
@@ -14,7 +14,7 @@ public struct AppPaths: Hashable, Sendable {
     }
 
     public static func standard() -> AppPaths {
-        // 自动化测试与冒烟脚本可把两处目录都指到临时位置
+        // Automated tests and CLI smoke scripts can redirect both roots to a temporary directory.
         if let root = ProcessInfo.processInfo.environment["READALONG_TEST_ROOT"], !root.isEmpty {
             let rootURL = URL(fileURLWithPath: root, isDirectory: true)
             return AppPaths(
@@ -42,9 +42,8 @@ public struct AppPaths: Hashable, Sendable {
     }
 }
 
-/// JSON 读写：键有序、人可读、日期为带小数秒的 ISO-8601（落盘读回后日期完全相等）；写入用系统原子替换。
+/// Deterministic, human-readable JSON persistence using fractional-second ISO-8601 dates and atomic writes.
 public enum FileStore {
-    /// 日期格式：带小数秒的 ISO-8601。格式化器不跨线程共享，每个编码器/解码器各持一个。
     private static func makeFractionalFormatter() -> ISO8601DateFormatter {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -54,8 +53,7 @@ public enum FileStore {
     public static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        // 编码闭包按 Sendable 声明，但它只在 encode() 的调用线程上同步执行，格式化器并不会真的跨线程；
-        // 每个编码器各持一个，所以这里标记为“由调用方保证不并发访问”。
+        // Each encoder owns its formatter and executes synchronously during `encode()`.
         nonisolated(unsafe) let formatter = makeFractionalFormatter()
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
@@ -71,7 +69,10 @@ public enum FileStore {
             let container = try decoder.singleValueContainer()
             let text = try container.decode(String.self)
             guard let date = formatter.date(from: text) else {
-                throw DecodingError.dataCorruptedError(in: container, debugDescription: "不是 ISO-8601 日期：\(text)")
+                throw DecodingError.dataCorruptedError(
+                    in: container,
+                    debugDescription: "Invalid ISO-8601 timestamp: \(text)"
+                )
             }
             return date
         }
@@ -96,10 +97,12 @@ public enum FileStore {
     public static func writeData(_ data: Data, to url: URL) throws {
         do {
             try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
             try data.write(to: url, options: .atomic)
         } catch {
-            throw ReadAlongError.ioFailed("无法写入 \(url.path)：\(error.localizedDescription)")
+            throw ReadAlongError.ioFailed("Unable to write \(url.path): \(error.localizedDescription)")
         }
     }
 }
@@ -111,7 +114,13 @@ public struct ReadingProgress: Codable, Hashable, Sendable {
     public var audioSec: Double?
     public var updatedAt: Date
 
-    public init(issueID: String, page: Int, audioID: String? = nil, audioSec: Double? = nil, updatedAt: Date = Timestamp.now()) {
+    public init(
+        issueID: String,
+        page: Int,
+        audioID: String? = nil,
+        audioSec: Double? = nil,
+        updatedAt: Date = Timestamp.now()
+    ) {
         self.issueID = issueID
         self.page = page
         self.audioID = audioID
@@ -120,7 +129,7 @@ public struct ReadingProgress: Codable, Hashable, Sendable {
     }
 }
 
-/// 页面缩放方式。`custom` 是相对 PDF 原始尺寸（1pt = 1pt）的倍数，范围见 `customRange`
+/// Page zoom mode. `.custom` represents a scale factor relative to PDF points (`1pt = 1pt`) clamped to `customRange`.
 public enum ZoomMode: Codable, Hashable, Sendable {
     case fitWidth
     case fitPage
@@ -129,64 +138,110 @@ public enum ZoomMode: Codable, Hashable, Sendable {
     public static let customRange: ClosedRange<Double> = 0.5...3.0
     public static let customStep = 1.1
 
-    /// 以“适合宽度”为基准放大或缩小一级；回到基准附近时回到适合宽度
     public func zoomedOut() -> ZoomMode {
         guard case .custom(let scale) = self else { return .custom(1 / Self.customStep) }
-        let next = (scale / Self.customStep).rounded(scale)
+        let next = (scale / Self.customStep).roundedToThousandths()
         return next <= Self.customRange.lowerBound ? .custom(Self.customRange.lowerBound) : .custom(next)
     }
 
     public func zoomedIn() -> ZoomMode {
         guard case .custom(let scale) = self else { return .custom(Self.customStep) }
-        let next = (scale * Self.customStep).rounded(scale)
+        let next = (scale * Self.customStep).roundedToThousandths()
         return next >= Self.customRange.upperBound ? .custom(Self.customRange.upperBound) : .custom(next)
     }
 
     public var displayName: String {
         switch self {
-        case .fitWidth: "适合宽度"
-        case .fitPage: "适合页面"
+        case .fitWidth: "Fit Width"
+        case .fitPage: "Fit Page"
         case .custom(let scale): "\(Int((scale * 100).rounded()))%"
         }
     }
 }
 
 private extension Double {
-    /// 乘除之后去掉浮点尾巴（保留三位小数）
-    func rounded(_ scale: Double) -> Double { (self * 1000).rounded() / 1000 }
+    func roundedToThousandths() -> Double { (self * 1000).rounded() / 1000 }
 }
 
 public struct Settings: Codable, Hashable, Sendable {
-    /// 导入时默认把文件复制进库（否则引用原位置）
+    public static let defaultContentsKeywords = ["Contents", "Table of Contents", "In This Issue"]
+
+    /// Copy imported files into the library directory by default (otherwise reference original paths).
     public var copyOnImport: Bool = true
     public var playbackRate: Double = 1.0
     public var zoomMode: ZoomMode = .fitWidth
-    /// 目录页标题的关键词，用于定位目录页
-    public var contentsKeywords: [String] = ["Contents", "Table of Contents", "目录", "Inhaltsverzeichnis", "Sommaire", "Índice"]
-    /// 音频文件名规则
+    /// Heading keywords used to locate table-of-contents pages.
+    public var contentsKeywords: [String] = Settings.defaultContentsKeywords
+    /// Regex rule used to parse audio track numbers, sections, and titles from filenames.
     public var filenamePattern: String = FilenameRule.standard.pattern
-    /// 板块名别名（归一化后两侧仍不一致时使用）
+    /// User-defined section aliases applied after normalization.
     public var sectionAliases: [String: String] = [:]
-    /// 阅读时控制栏静置多少秒后淡出
+    /// Whether the bottom control bar automatically fades out while playing and pointer-idle.
+    public var autoHideBar: Bool = true
+    /// Idle delay (in seconds) before auto-hiding the control bar.
     public var autoHideBarSeconds: Double = 3
+    /// Automatically jump to the next article's page when playback crosses into the next article.
+    public var autoTurnPage: Bool = false
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case copyOnImport
+        case playbackRate
+        case zoomMode
+        case contentsKeywords
+        case filenamePattern
+        case sectionAliases
+        case autoHideBar
+        case autoHideBarSeconds
+        case autoTurnPage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        copyOnImport = try values.decodeIfPresent(Bool.self, forKey: .copyOnImport) ?? true
+        playbackRate = try values.decodeIfPresent(Double.self, forKey: .playbackRate) ?? 1.0
+        zoomMode = try values.decodeIfPresent(ZoomMode.self, forKey: .zoomMode) ?? .fitWidth
+        contentsKeywords = try values.decodeIfPresent([String].self, forKey: .contentsKeywords) ?? Self.defaultContentsKeywords
+        filenamePattern = try values.decodeIfPresent(String.self, forKey: .filenamePattern) ?? FilenameRule.standard.pattern
+        sectionAliases = try values.decodeIfPresent([String: String].self, forKey: .sectionAliases) ?? [:]
+        autoHideBar = try values.decodeIfPresent(Bool.self, forKey: .autoHideBar) ?? true
+        autoHideBarSeconds = try values.decodeIfPresent(Double.self, forKey: .autoHideBarSeconds) ?? 3
+        autoTurnPage = try values.decodeIfPresent(Bool.self, forKey: .autoTurnPage) ?? false
+    }
 }
 
-/// 应用数据目录里的全部状态
+/// Complete application state persisted in Application Support.
 public struct AppState: Codable, Hashable, Sendable {
     public var recentIssueID: String?
     public var progress: [String: ReadingProgress]
     public var settings: Settings
 
-    public init(recentIssueID: String? = nil, progress: [String: ReadingProgress] = [:], settings: Settings = Settings()) {
+    public init(
+        recentIssueID: String? = nil,
+        progress: [String: ReadingProgress] = [:],
+        settings: Settings = Settings()
+    ) {
         self.recentIssueID = recentIssueID
         self.progress = progress
         self.settings = settings
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case recentIssueID, progress, settings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        recentIssueID = try values.decodeIfPresent(String.self, forKey: .recentIssueID)
+        progress = try values.decodeIfPresent([String: ReadingProgress].self, forKey: .progress) ?? [:]
+        settings = try values.decodeIfPresent(Settings.self, forKey: .settings) ?? Settings()
+    }
 }
 
 public struct AppStateStore: Sendable {
+    public static let corruptedBackupName = "state.corrupted.json"
+
     public let paths: AppPaths
 
     public init(paths: AppPaths) {
@@ -194,7 +249,26 @@ public struct AppStateStore: Sendable {
     }
 
     public func load() -> AppState {
-        (try? FileStore.read(AppState.self, from: paths.stateFile)) ?? AppState()
+        loadWithDiagnostics().state
+    }
+
+    /// Loads state from disk, backing up corrupted JSON to `state.corrupted.json` rather than losing it silently.
+    public func loadWithDiagnostics() -> (state: AppState, warning: String?) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: paths.stateFile.path) else {
+            return (AppState(), nil)
+        }
+        do {
+            return (try FileStore.read(AppState.self, from: paths.stateFile), nil)
+        } catch {
+            let backupURL = paths.applicationSupportDirectory.appendingPathComponent(Self.corruptedBackupName)
+            try? fm.removeItem(at: backupURL)
+            try? fm.copyItem(at: paths.stateFile, to: backupURL)
+            return (
+                AppState(),
+                "Settings file was corrupted and has been backed up to \(Self.corruptedBackupName)."
+            )
+        }
     }
 
     public func save(_ state: AppState) throws {
@@ -209,14 +283,33 @@ public struct IssueSummary: Hashable, Sendable, Identifiable {
     public var audioCount: Int
     public var articleCount: Int
     public var modifiedAt: Date
-    /// PDF 是否还找得到（引用模式下原文件可能被移走）
+    /// Whether the PDF exists at its resolved path (referenced PDFs may be moved externally).
     public var pdfIsReachable: Bool
+
+    public init(
+        id: String,
+        title: String,
+        pageCount: Int,
+        audioCount: Int,
+        articleCount: Int,
+        modifiedAt: Date,
+        pdfIsReachable: Bool
+    ) {
+        self.id = id
+        self.title = title
+        self.pageCount = pageCount
+        self.audioCount = audioCount
+        self.articleCount = articleCount
+        self.modifiedAt = modifiedAt
+        self.pdfIsReachable = pdfIsReachable
+    }
 }
 
-/// 读物库：只认“目录里有 manifest.json”的文件夹
+/// Library persistence: recognizes folders under `libraryDirectory` containing a valid `manifest.json`.
 public struct LibraryStore: Sendable {
     public static let manifestFileName = "manifest.json"
-    /// 目录页的提取结果（文本行 + 条目）。OCR 只在导入时跑一次，结果留在这里，之后加音频不必重新识别。
+    public static let manifestBackupFileName = "manifest.backup.json"
+    /// Cached TOC extraction lines & entries so adding audio later avoids re-running OCR.
     public static let contentsFileName = "contents.json"
 
     public let paths: AppPaths
@@ -229,11 +322,15 @@ public struct LibraryStore: Sendable {
         paths.issueDirectory(id).appendingPathComponent(Self.manifestFileName)
     }
 
+    public func manifestBackupURL(_ id: String) -> URL {
+        paths.issueDirectory(id).appendingPathComponent(Self.manifestBackupFileName)
+    }
+
     public func issueIDs() -> [String] {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: paths.libraryDirectory.path) else { return [] }
         return names
-            .filter { fm.fileExists(atPath: manifestURL($0).path) }
+            .filter { !$0.hasPrefix(".") && fm.fileExists(atPath: manifestURL($0).path) }
             .sorted { lhs, rhs in
                 let l = (try? fm.attributesOfItem(atPath: manifestURL(lhs).path)[.modificationDate] as? Date) ?? .distantPast
                 let r = (try? fm.attributesOfItem(atPath: manifestURL(rhs).path)[.modificationDate] as? Date) ?? .distantPast
@@ -245,7 +342,7 @@ public struct LibraryStore: Sendable {
         manifestURL(id).deletingLastPathComponent().appendingPathComponent(Self.contentsFileName)
     }
 
-    /// 读不到或格式对不上（比如升级后字段变了）就当没有，调用方重新提取
+    /// Missing or incompatible cached extraction is treated as absent so callers can re-extract.
     public func loadContents(id: String) -> ContentsExtraction? {
         try? FileStore.read(ContentsExtraction.self, from: contentsURL(id))
     }
@@ -255,9 +352,10 @@ public struct LibraryStore: Sendable {
     }
 
     public func loadManifest(id: String) throws -> Manifest {
-        let manifest: Manifest = try FileStore.read(Manifest.self, from: manifestURL(id))
+        let url = manifestURL(id)
+        let manifest: Manifest = try FileStore.read(Manifest.self, from: url)
         guard manifest.schemaVersion == Manifest.currentSchemaVersion else {
-            throw ReadAlongError.malformedFile(manifestURL(id).path)
+            throw ReadAlongError.unsupportedSchema(url.path, manifest.schemaVersion)
         }
         return manifest
     }
@@ -266,18 +364,64 @@ public struct LibraryStore: Sendable {
         try FileStore.write(manifest, to: manifestURL(manifest.id))
     }
 
+    /// Preserves the current `manifest.json` bytes as `manifest.backup.json` before reconciliation.
+    public func backupManifest(id: String) throws {
+        let source = manifestURL(id)
+        guard FileManager.default.fileExists(atPath: source.path) else {
+            throw ReadAlongError.fileNotFound(source.path)
+        }
+        do {
+            let data = try Data(contentsOf: source)
+            try FileStore.writeData(data, to: manifestBackupURL(id))
+        } catch let error as ReadAlongError {
+            throw error
+        } catch {
+            throw ReadAlongError.ioFailed("Unable to back up manifest for \(id): \(error.localizedDescription)")
+        }
+    }
+
+    /// Removes an issue directory inside the library without touching external referenced files.
+    public func deleteIssue(id: String) throws {
+        guard !id.isEmpty,
+              id != ".",
+              !id.contains(".."),
+              !id.contains("/"),
+              !id.contains("\\")
+        else {
+            throw ReadAlongError.ioFailed("Invalid issue identifier: \(id)")
+        }
+        let target = paths.issueDirectory(id).standardizedFileURL
+        let expectedParent = paths.libraryDirectory.standardizedFileURL
+        guard target.deletingLastPathComponent() == expectedParent else {
+            throw ReadAlongError.ioFailed("Refusing to delete outside library directory: \(target.path)")
+        }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: target.path) else {
+            throw ReadAlongError.fileNotFound(target.path)
+        }
+        do {
+            try fm.removeItem(at: target)
+        } catch {
+            throw ReadAlongError.ioFailed("Unable to delete issue \(id): \(error.localizedDescription)")
+        }
+    }
+
     public func summaries() -> [IssueSummary] {
         issueIDs().compactMap { id in
             guard let m = try? loadManifest(id: id) else { return nil }
             return IssueSummary(
-                id: id, title: m.title, pageCount: m.pdf.pageCount, audioCount: m.audio.count,
-                articleCount: m.visibleArticles.count, modifiedAt: m.modifiedAt,
+                id: id,
+                title: m.title,
+                pageCount: m.pdf.pageCount,
+                audioCount: m.audio.count,
+                articleCount: m.visibleArticles.count,
+                modifiedAt: m.modifiedAt,
                 pdfIsReachable: FileManager.default.fileExists(atPath: pdfURL(m).path)
             )
         }
     }
 
-    // MARK: 位置解析
+    // MARK: Path Resolution
 
     public func pdfURL(_ manifest: Manifest) -> URL {
         resolve(manifest.pdf.location, in: manifest.id)

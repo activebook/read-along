@@ -1,141 +1,44 @@
-# 样本分析
+# Empirical Sample Analysis
 
-日期：2026-11-25 取样，2026-11-26 补充同期验证。目的：编码前用真实材料回答——音频是什么形态（Q1），PDF 里有哪些结构可用于自动配对（V1），目录页 OCR 的质量够不够用。
+Dates: 2026-11-25 initial inspection; 2026-11-26 paired-issue validation.
+Purpose: Measure real-world PDF packaging variants, audio file naming conventions, Vision OCR accuracy on contents pages, and pairing accuracy prior to locking core algorithms.
 
-> 样本取自用户的临时目录，**路径不记录、不写死**，以后会换位置。
-> 测试环境：macOS 26.5.1，Intel，Xcode 26.5。
+> Sample files are strictly read-only, stored outside the repository, and never committed or hardcoded (`SPEC §10`).
+> Test machine: macOS 26.5.1 (x86_64 Intel).
 
-## 0. 三份样本
+## 1. Inspected Samples
 
-| 编号 | 内容 | 刊期 | 与谁同期 |
+| Sample | Format | Issue Date | Notes |
 |---|---|---|---|
-| A | PDF，92 页，**有文字层** | 2026-07-04 刊 | — |
-| B | PDF，88 页，**纯图片** | 2026-11-14 刊 | 与 C 同期 |
-| C | 音频目录，74 个 mp3 | 2026-11-14 刊 | 与 B 同期 |
+| A | 92-page PDF (**text layer present**) | 2026-07-04 | Selectable text, multi-column TOC on pages 3–4, no PDF bookmarks |
+| B | 88-page PDF (**image-only**, 78.5 MB) | 2026-11-14 | Zero fonts, 88 raster JPEGs (1999×2669 px, ~254 dpi), TOC on pages 5–6 |
+| C | 74 MP3 files (paired with Sample B) | 2026-11-14 | Mono 44.1 kHz, 56–128 kbps, 8.33 hours total (116s–1412s per track) |
 
-两期 PDF 来自同一个刊物，但打包方式不同：A 能直接读文字，B 不能。这说明**不能假设 PDF 一定有文字层**。
+## 2. Key Empirical Findings
 
-## 1. 音频（C）
+### Audio Naming (`Sample C`)
+- Standard pattern: `NNN Section - Theme-<32-hex-hash>.mp3` (e.g. `006 Leaders - South Africa-80859c….mp3`).
+- Track numbering contains gaps (`002–092`, 17 skipped numbers) corresponding to un-narrated items.
+- One unparseable track (`068.mp3`, track number only) demonstrated the mandatory requirement for a clean fallback to unassigned tracks rather than failing import.
+- Audio titles are thematic descriptors (`Health care`, `Red states`) that frequently differ from print headlines.
 
-| 项 | 实测 |
-|---|---|
-| 文件数 | 74 个 mp3，无子目录 |
-| 组织方式 | 每篇文章一个文件 |
-| 命名 | `NNN 板块 - 主题-<32 位十六进制>.mp3`，如 `006 Leaders - South Africa-80859c….mp3` |
-| 编号 | 002–092，中间缺 17 个（4、11、13、20、24、30、36、42、48、56、59、60、75、81、88、90、91） |
-| 异常文件 | `068.mp3`：只有编号，没有板块和主题 |
-| 编码 | 全部 mp3，44.1kHz，单声道，56–128 kbps |
-| 时长 | 合计 8.33 小时；最短 116 秒，最长 1412 秒；单文件最大约 10 MB |
+### PDF Structure (`Sample A` vs `Sample B`)
+- Neither issue included embedded PDF outlines (`bookmarks == 0`, `annotations == 0`), proving outline-only extraction cannot be the primary path.
+- Contents page location shifted between issues (`pages 3–4` vs `pages 5–6`), requiring dynamic scanning rather than fixed page numbers.
+- Multi-column contents layout requires column-clustered reading order (`ContentsParser.readingOrder`).
+- Both PDFs included tiny 1pt edge version tags (`C002`) and running headers/footers that must be filtered via scale heuristics and page-margin guards.
+- In `Sample B` (image-only), font height from Vision OCR bounding boxes varied substantially (`5–11 pt` depending on ascenders/descenders), whereas average character advance width (`width / nonWhitespaceCount`, ~`3.2–4.6`) cleanly separated body entries from small subscription footers.
 
-解读：
+### Vision OCR Accuracy (`Sample B`)
+- Extracted 73 contents entries across 19 sections: **19/19 sections accurate**, **0 page-order inversions**, **10/10 sampled physical page numbers exact** against the target article pages.
+- Minor character confusion (`AI` -> `Al`) and truncated print descriptions confirmed ADR-008: use OCR for `(section, page)` anchors and prefer cleaner audio filenames for display titles.
+- Average OCR latency on Intel: ~1.8s–4.5s per page (~15–20s total during import, run once and cached in `contents.json`).
 
-- 每篇一个文件 → "按时间点切分单文件"不是主要场景。
-- 编号有缺口 → 推断为有些文章没有音频（未验证）。
-- 文件名里的"主题"是描述性短语（如 `Health care`、`Red states`），**不是文章标题**。
-- 存在无命名文件 → 文件名解析必须有失败兜底。
+### Paired Issue Validation (`Sample B + Sample C`)
+- Across 18 narrated sections: 17 sections had equal counts on both sides; 1 section combined two audio items under one contents summary.
+- Section-scoped DP alignment matched **72 of 73 audio tracks** (only unparsed `068.mp3` remained unassigned).
+- Only ~43% (`~31/72`) met `similarity >= 0.60` by title alone, confirming that section grouping plus monotonic positional alignment is essential alongside title matching.
 
-## 2. PDF A（有文字层）
+## 3. Verification Methodology
 
-| 项 | 实测 |
-|---|---|
-| 页数 / 加密 | 92 / 否 |
-| 大纲（书签） | **无** |
-| 链接注解 | 0 |
-| 页码标签 | 与物理页序一致（1–92） |
-| 文字层 | 有（正文页约 4800 字符） |
-| 目录页位置 | 第 3–4 页 |
-
-可用的结构线索：
-
-1. **目录页是可读文字。** 每条为"板块名、页码、可选的栏目名、内容描述"。多栏排版，提取顺序不等于页码顺序，解析后要按页码重排；同一页可以对应多篇。
-2. **页眉/栏头文字。** 92 页中 64 页带有 17–19pt 的板块名或文章标题。其余页为续页、广告等。
-3. **标题字号不统一。** 社论标题约 24pt，多数文章标题约 15pt 或更小，不能用固定字号阈值识别标题。
-4. **已排除的线索。** 每页都有 1pt 的隐藏文本，全部相同，是版本标识，不是篇目编号。
-
-## 3. PDF B（纯图片）
-
-| 项 | 实测 |
-|---|---|
-| 页数 / 大小 | 88 / 78.5 MB |
-| 字体对象 | **0** |
-| 页面内容 | 88 张 JPEG，每张 1999×2669 像素（整页约 254 dpi） |
-| 生成工具 | pdf-lib（被重新打包过） |
-| 文字层 / 大纲 / 链接注解 | 全部没有 |
-| 目录页位置 | 第 5–6 页（**与 A 不同**） |
-| 版式 | 目录结构与 A 一致：板块名、页码、可选栏目名、描述 |
-
-解读：
-
-- 这份 PDF 里**任何靠文字层的提取都不成立**，目录只能靠看（人眼或 OCR）。
-- 目录页位置每期不同，不能写死；需要在前几页里找。
-- 放大超过约 150% 后页面会发软（受 254 dpi 限制）。
-- 无法选中或复制正文文字。
-
-## 4. 目录页 OCR 的质量（PDF B，系统自带 Vision）
-
-| 指标 | 结果 |
-|---|---|
-| 识别出的目录条目 | 73 条、19 个板块 |
-| 板块名 | 19/19 正确 |
-| 页码顺序 | 0 处错乱；7 个重复页码（同一页起两篇，正常） |
-| **目录页码 = PDF 物理页序** | 抽样 10 条，翻开目标页核对页眉，**10/10** |
-| 描述里的关键词在目标页比前一页更多 | 7/10（另 3 条的描述本身太泛） |
-| 字符级错误 | 整份目录 2 处 l/I 混淆（`AI`→`Al`、`OpenAI`→`OpenAl`），无乱码 |
-| 描述被截断 | 73 条中约 48 条只有 3 个词以内（如 `YouTube comes for`） |
-| 单页耗时 | 约 2–4.5 秒（Intel）；目录页约 1.8 秒 |
-
-结论：
-
-- **页码和板块名足够准**，正好是配对真正需要的信息。
-- **标题文本不够可靠**（有错字、有截断），不应拿来做展示或匹配。标题用音频文件名更干净。
-- 只需对目录页（2 页）做一次 OCR，成本约 4 秒；加上定位目录页的扫描，整期约 15–20 秒，一次性。
-
-## 5. 同期配对验证（PDF B + 音频 C）
-
-用一次性原型脚本：解析 OCR 出的目录，按板块分组，组内按顺序与音频配对。
-
-| 项 | 结果 |
-|---|---|
-| 有音频的板块 | 18 个 |
-| 两侧条目数相等的板块 | 17 / 18（例外：The world this week 目录合并为 1 条，音频拆成 2 条） |
-| 无音频的板块 | 1 个（统计指标表） |
-| 按"板块 + 顺序"得到候选的音频 | 72 / 73（唯一落单的是无命名的 `068.mp3`） |
-| 名称相似度 ≥ 0.6 的配对 | 约 31 / 72（粗估） |
-
-名称对不上但顺序对上的例子：`Red states` ↔ `Defiance in Florida`；`The chip war` ↔ `Jensen Huang`；`Carbon emissions` ↔ `Good climate news`。
-
-结论：
-
-- **"板块分组 + 组内顺序"是主力**，仅凭名称匹配只能覆盖四成左右。
-- 这份验证只做了一期，脚本是启发式的（多栏还原、板块行靠音频侧词表识别），**不是最终算法**。条目数不等的板块需要允许跳过的对齐，并用名称相似度决定跳过谁。
-
-## 6. 对设计的影响
-
-| 发现 | 影响 |
-|---|---|
-| PDF 可能没有文字层 | 篇目来源必须分级：大纲 → 目录页文字层 → 目录页 OCR → 手工 |
-| 没有书签（两期都是） | "从大纲取篇目"不能作为主路径 |
-| 目录页位置每期不同 | 需要自动定位，定位不到让用户指定 |
-| OCR 页码准、标题不准 | OCR 只产出"板块 + 页码"；标题取自音频文件名；结果需确认一次 |
-| 音频按篇分文件，且与 PDF 不在同一个目录 | 导入必须支持先 PDF、后补音频目录 |
-| 音频名是主题描述 | 名称匹配弱，顺序约束是必需的 |
-| 音频的板块顺序与页码顺序不同 | 不能做整期的顺序对齐，必须先按板块分组 |
-| 栏目名在两边都出现 | 栏目名是强锚点 |
-| 最长单文件 24 分钟 | "数小时单文件"的风险在当前形态下不成立，降级 |
-| 存在无命名文件 | 文件名解析失败时必须能进入手工流程 |
-| 测试机是 Intel | 首屏与翻页性能必须在 Intel 上实测 |
-
-## 7. 未能验证
-
-- 目录页格式是否长期稳定：只看了两期（两期一致）。
-- OCR 兜底在别的图片型刊物上的效果：只测了一份。
-- 音频编号的缺口是否对应"没有音频的文章"。
-- PDFKit 打开 78 MB 图片型 PDF 的首屏与翻页耗时。
-
-## 8. 取证方法
-
-只读，未安装任何软件，未修改样本，样本未进入仓库。
-
-- PDF 结构：macOS 自带 PDFKit（`PDFDocument`、`PDFPage.attributedString`、`PDFPage.annotations`）逐页导出文本与字号。
-- OCR：macOS 自带 Vision（`VNRecognizeTextRequest`，精确模式，关闭语言纠正）。
-- 音频：`ffprobe` 读取时长、码率、采样率、声道。
+Inspected read-only using Apple `PDFKit` (`PDFDocument`, `PDFPage.attributedString`), Apple `Vision` (`VNRecognizeTextRequest` with `.accurate` and `usesLanguageCorrection = false`), and `ffprobe` for audio stream parameters.

@@ -4,7 +4,7 @@ import CoreGraphics
 
 public struct OutlineItem: Hashable, Sendable, Codable {
     public var title: String
-    /// 物理页码，从 1 开始
+    /// 1-based physical page number.
     public var page: Int
     public var level: Int
     public var parentTitle: String?
@@ -29,15 +29,16 @@ public struct PDFProbe: Hashable, Sendable {
     }
 }
 
-/// 对 PDF 的只读访问。PDFKit 的对象不是线程安全的，所以每次操作都在独立的后台任务里打开、用完即弃，
-/// 调用方只拿到纯值。
+/// Read-only access to PDF metadata and text layers.
+/// `PDFDocument` is not thread-safe, so each inspection opens and disposes of its instance inside a detached task,
+/// returning only pure `Sendable` value types.
 public enum PDFInspector {
     public static func probe(url: URL) async throws -> PDFProbe {
         try await Task.detached(priority: .userInitiated) {
             let document = try open(url)
             let count = document.pageCount
             var hasText = false
-            for index in 0..<min(count, 10) {
+            for index in 0..<min(count, 15) {
                 let text = document.page(at: index)?.string ?? ""
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).count >= 20 {
                     hasText = true
@@ -48,7 +49,7 @@ public enum PDFInspector {
         }.value
     }
 
-    /// 在前若干页里找标题为关键词的页；紧接着的下一页如果标题相同（“目录续”）也一并返回。
+    /// Searches early pages for a line matching any normalized keyword, then collects up to 3 continuation pages.
     public static func findContentsPages(url: URL, keywords: [String], scanLimit: Int) async throws -> [Int] {
         try await Task.detached(priority: .userInitiated) {
             let document = try open(url)
@@ -67,7 +68,7 @@ public enum PDFInspector {
         }.value
     }
 
-    /// 取若干页的文字行（含位置与字号）
+    /// Extracts positioned text lines (with font-size metadata when present) for the given 0-based page indices.
     public static func textLines(url: URL, pages: [Int]) async throws -> [TextLine] {
         try await Task.detached(priority: .userInitiated) {
             let document = try open(url)
@@ -80,7 +81,7 @@ public enum PDFInspector {
         }.value
     }
 
-    // MARK: - 内部
+    // MARK: - Helpers
 
     static func open(_ url: URL) throws -> PDFDocument {
         guard FileManager.default.fileExists(atPath: url.path) else {
@@ -96,7 +97,7 @@ public enum PDFInspector {
         guard let attributed = page.attributedString else { return [] }
         let box = page.bounds(for: .cropBox)
         let nsText = attributed.string as NSString
-        let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
+        let ctFontKey = NSAttributedString.Key(kCTFontAttributeName as String)
         var result: [TextLine] = []
 
         nsText.enumerateSubstrings(in: NSRange(location: 0, length: nsText.length), options: [.byLines]) { substring, range, _, _ in
@@ -106,12 +107,18 @@ public enum PDFInspector {
             let bounds = selection.bounds(for: page)
             guard bounds.width > 0, bounds.height > 0 else { return }
             var attributeRange = NSRange(location: 0, length: 0)
-            let size = (attributed.attributes(at: range.location, effectiveRange: &attributeRange)[fontKey] as? NSFont).map { Double($0.pointSize) }
+            let attrs = attributed.attributes(at: range.location, effectiveRange: &attributeRange)
+            let font = (attrs[.font] as? NSFont) ?? (attrs[ctFontKey] as? NSFont)
+            let size = font.map { Double($0.pointSize) }
             result.append(TextLine(
-                text: text, page: index + 1,
+                text: text,
+                page: index + 1,
                 x: bounds.minX - box.minX,
                 top: box.maxY - bounds.maxY,
-                size: size, pageHeight: box.height, width: bounds.width))
+                size: size,
+                pageHeight: box.height,
+                width: bounds.width
+            ))
         }
         return result
     }

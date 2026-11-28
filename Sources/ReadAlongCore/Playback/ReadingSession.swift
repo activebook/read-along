@@ -1,34 +1,38 @@
 import Foundation
 import Observation
 
-/// 一次阅读：一个读物 + 当前页 + 音频，以及把它们连起来的规则。
+/// Coordinates one open issue: PDF page state, audio playback, article linking rules, and progress persistence.
 ///
-/// 界面只调用这里的意图（翻页、跳篇、定位……），不自己改页码或音频位置，这样“翻页不动音频、
-/// 拖进度条不翻页、跳转两边一起到位”这几条规则只在这一处实现。
+/// UI layers invoke intents on `ReadingSession` rather than mutating page or audio positions directly,
+/// keeping all synchronization rules (`LINK-01` through `LINK-06`) enforced in one place.
 @MainActor
 @Observable
 public final class ReadingSession {
     public private(set) var manifest: Manifest
     public let player: PlaybackController
 
-    /// 当前页（物理页码，从 1 开始）。页面视图和会话都会改它，改完通过 `onPageRequested` 通知页面视图。
+    /// Current 1-based physical PDF page number.
     public private(set) var currentPage: Int
-    /// 给界面的一次性提示（比如“翻到这一篇的开头后按 ⌘P”）；`id` 每次不同，界面据此重新弹出
+    /// Visible article corresponding to the current track and playback position.
+    public private(set) var audioArticle: Article?
+    /// Visible article covering `currentPage`.
+    public private(set) var pageArticle: Article?
+    /// Transient user-facing status hint; each unique `id` triggers display in the UI.
     public private(set) var hint: (id: UUID, text: String)?
+    /// Automatically jump to the next article's start page when continuous playback crosses into a new article.
+    public var autoTurnPageOnArticleAdvance = false
 
-    /// 会话想让页面视图滚到某一页
+    /// Emitted when the session explicitly requests the PDF view to navigate to a page.
     public var onPageRequested: ((Int) -> Void)?
-    /// 篇目数据被用户改动，需要保存
+    /// Emitted whenever the issue manifest is modified by user edits.
     public var onManifestEdited: (() -> Void)?
-    /// 阅读进度（页码 + 音频位置）
+    /// Emitted when reading progress (page + audio offset) should be saved.
     public var onProgressChanged: ((ReadingProgress) -> Void)?
 
     private let resolveAudio: (AudioTrack) -> URL
-    /// 每一篇里用户最后看过的页，供“回到本篇”使用
+    /// Last viewed page within each article, used by "Return to Playing Article" (`LINK-05`).
     private var lastViewedPage: [String: Int] = [:]
-    /// 音频此刻所在的篇目。它变了，说明音频跨进了一篇（无论是播过去的还是跳过去的）
     private var activeAudioArticleID: String?
-    /// 用户主动跳到某篇后，音频跨进这一篇是预期内的，不再提示
     private var expectedAudioArticleID: String?
     private var wasPlaying = false
     private var progressFlush: Task<Void, Never>?
@@ -45,48 +49,52 @@ public final class ReadingSession {
         self.currentPage = min(max(startPage, 1), max(manifest.pdf.pageCount, 1))
         player.onTrackEnded = { [weak self] in self?.advanceToNextArticle() }
         player.onPositionChanged = { [weak self] in self?.audioDidMove() }
-    }
-
-    // MARK: - 派生状态
-
-    /// 音频当前所在的篇目：同一个文件里，起点不晚于播放位置的最后一篇
-    public var audioArticle: Article? {
-        guard let file = player.track else { return nil }
-        return manifest.visibleArticles.last {
-            guard let start = $0.audioStart else { return false }
-            return start.audioId == file.id && start.sec <= player.position + 0.001
+        player.onPlayStateChanged = { [weak self] playing in
+            guard let self else { return }
+            if !playing, self.wasPlaying {
+                self.reportProgress(immediately: true)
+            }
+            self.wasPlaying = playing
         }
+        player.onError = { [weak self] message in self?.showHint(message) }
+        syncDerivedArticles()
     }
 
-    /// 当前页所属的篇目
-    public var pageArticle: Article? { manifest.article(containingPage: currentPage) }
+    // MARK: - Derived State
 
-    /// 当前页不在音频所在篇目的页范围内（LINK-05 的提示点）
+    /// True when the viewed page is outside the page bounds of the currently playing article (`LINK-05`).
     public var isPageOutsideAudioArticle: Bool {
         guard let article = audioArticle, let start = article.pageStart else { return false }
-        return !(start...(manifest.pageEnd(of: article) ?? start)).contains(currentPage)
+        let end = manifest.pageEnd(of: article) ?? start
+        return !(start...end).contains(currentPage)
     }
 
-    /// 篇目列表用的顺序：先按起始页，没有页的按音频顺序排在后面
+    /// Visible articles in reading order (start page first, page-less items trailing in audio order).
     public var articles: [Article] { manifest.visibleArticles }
 
-    public var needsConfirmation: Bool { manifest.articles.contains { $0.needsConfirmation && !$0.isIgnored } }
+    /// True only when audio tracks exist and at least one non-ignored article lacks user confirmation.
+    public var needsConfirmation: Bool {
+        !manifest.audio.isEmpty && manifest.articles.contains { $0.needsConfirmation && !$0.isIgnored }
+    }
 
-    // MARK: - 页面
+    // MARK: - Page Navigation
 
-    /// 页面视图报告“用户滚到了另一页”。只是翻页，不动音频（LINK-01）
+    /// Called when the PDF view scrolls to another page; never alters audio playback (`LINK-01`).
     public func viewChangedPage(_ page: Int) {
-        guard page != currentPage else { return }
-        currentPage = page
+        let clamped = min(max(page, 1), max(manifest.pdf.pageCount, 1))
+        guard clamped != currentPage else { return }
+        currentPage = clamped
+        syncDerivedArticles()
         rememberCurrentPage()
         reportProgress(immediately: true)
     }
 
-    /// 键盘翻页、抽屉跳页：请求页面视图滚过去，不动音频（READ-02）
+    /// Navigates the PDF view to `page` without altering audio (`READ-02`, `LINK-01`).
     public func goToPage(_ page: Int) {
         let clamped = min(max(page, 1), max(manifest.pdf.pageCount, 1))
         guard clamped != currentPage else { return }
         currentPage = clamped
+        syncDerivedArticles()
         onPageRequested?(clamped)
         rememberCurrentPage()
         reportProgress(immediately: true)
@@ -95,23 +103,22 @@ public final class ReadingSession {
     public func nextPage() { goToPage(currentPage + 1) }
     public func previousPage() { goToPage(currentPage - 1) }
 
-    // MARK: - 跳转
+    // MARK: - Article Navigation
 
-    /// 跳到某一篇：音频到它的起点，页面到它的起始页（LINK-03）；没有页起点时只动音频并提示（LINK-06）。
-    /// 正在播就接着播，暂停着就只换位置。
+    /// Jumps both audio and PDF page to `article` (`LINK-03`), or audio-only with a hint if no page is set (`LINK-06`).
     public func jump(to article: Article) {
         if let anchor = article.audioStart {
-            startAudio(at: anchor, autoplay: player.isPlaying)
             expectedAudioArticleID = article.id
+            startAudio(at: anchor, autoplay: player.isPlaying)
         }
         if let page = article.pageStart {
             goToPage(page)
         } else {
-            showHint("这一篇还不知道在第几页。翻到它的开头后按 ⌘P 记住。")
+            showHint("No starting page is set for this article. Scroll to its first page and press ⌘P.")
         }
     }
 
-    /// 下一篇 / 上一篇：按篇目列表顺序，跳到相邻的**有音频**的篇目（AUD-05）
+    /// Steps to the next or previous article with audio (`AUD-05`).
     public func nextArticle() { step(offset: 1) }
     public func previousArticle() { step(offset: -1) }
 
@@ -127,10 +134,10 @@ public final class ReadingSession {
             }
             index += offset
         }
-        showHint(offset > 0 ? "后面已经没有带音频的篇目了。" : "前面已经没有带音频的篇目了。")
+        showHint(offset > 0 ? "No later articles with audio." : "No earlier articles with audio.")
     }
 
-    /// 回到音频所在的篇目：跳到这一篇里上次看过的页，没有就起始页；音频不变（LINK-05）
+    /// Returns the PDF view to the last viewed page inside `audioArticle` (or its start page), leaving audio untouched (`LINK-05`).
     public func returnToAudioArticle() {
         guard let article = audioArticle, let start = article.pageStart else { return }
         let end = manifest.pageEnd(of: article) ?? start
@@ -138,50 +145,91 @@ public final class ReadingSession {
         goToPage(target)
     }
 
-    /// 把当前页设为“当前篇目”的起始页（PAIR-04）。
-    /// “当前篇目”指音频所在的篇目；没有音频时指当前页所属的篇目。
+    /// Assigns `currentPage` as the starting page of the active article (`PAIR-04`).
     public func markCurrentPageAsStart() {
         guard let article = audioArticle ?? pageArticle else {
-            showHint("先在篇目列表（⌘K）里选一篇，再把页面翻到它的开头。")
+            showHint("Open Articles (⌘K) and select an article, or navigate to an article first.")
             return
         }
+        markPageAsStart(for: article)
+    }
+
+    /// Assigns `currentPage` as the starting page of a specific article (`PAIR-04`).
+    public func markPageAsStart(for article: Article) {
         guard article.pageStart != currentPage else {
-            showHint("第 \(currentPage) 页已经是《\(article.title)》的起始页。")
+            showHint("Page \(currentPage) is already the start of “\(article.title)”.")
             return
         }
         setPage(article, to: currentPage)
-        showHint("已把第 \(currentPage) 页设为《\(article.title)》的起始页。")
+        showHint("Set page \(currentPage) as the start of “\(article.title)”.")
     }
 
-    // MARK: - 音频
+    // MARK: - Audio Control
 
-    public func togglePlay() { player.toggle() }
+    /// Toggles playback; if no track is loaded yet, automatically starts from the current page's or first playable article.
+    public func togglePlay() {
+        if player.hasAudio {
+            player.toggle()
+            return
+        }
+        if let current = pageArticle, let anchor = current.audioStart {
+            expectedAudioArticleID = current.id
+            startAudio(at: anchor, autoplay: true)
+        } else if let firstPlayable = articles.first(where: { $0.audioStart != nil }),
+                  let anchor = firstPlayable.audioStart {
+            expectedAudioArticleID = firstPlayable.id
+            startAudio(at: anchor, autoplay: true)
+        } else if let firstTrack = manifest.orderedAudio.first {
+            startAudio(at: AudioAnchor(audioId: firstTrack.id, sec: 0), autoplay: true)
+        } else {
+            showHint("This issue has no audio yet. Press ⌘O to add audio.")
+        }
+    }
 
     public func skipAudio(by seconds: Double) {
         Task { await player.skip(by: seconds) }
     }
 
-    /// 当前文件播完了：接着播列表里下一篇带音频的篇目，页面不动（AUD-07、LINK-04）；已是最后就停住
+    /// Seeks audio to `seconds` without changing the current page (`LINK-02`).
+    public func seekAudio(to seconds: Double) {
+        Task { await player.seek(to: seconds) }
+    }
+
+    /// Stops playback and flushes reading progress when closing an issue.
+    public func stop() {
+        flushProgress()
+        player.stop()
+        syncDerivedArticles()
+    }
+
+    /// Advances continuously to the next playable article when a track finishes (`AUD-07`, `LINK-04`).
     private func advanceToNextArticle() {
         let list = articles
         guard let current = audioArticle, let index = list.firstIndex(of: current) else { return }
-        guard let next = list[(index + 1)...].first(where: { $0.audioStart != nil }),
-              let anchor = next.audioStart
-        else { return }
+        let currentPos = player.position
+        let currentTrackID = player.track?.id
+        guard let next = list[(index + 1)...].first(where: { candidate in
+            guard let anchor = candidate.audioStart else { return false }
+            return anchor.audioId != currentTrackID || anchor.sec > currentPos + 0.5
+        }), let anchor = next.audioStart else { return }
         startAudio(at: anchor, autoplay: true)
     }
 
     private func startAudio(at anchor: AudioAnchor, autoplay: Bool) {
         guard let track = manifest.track(id: anchor.audioId) else { return }
-        Task { await player.play(track, at: resolveAudio(track), from: anchor.sec, autoplay: autoplay) }
+        player.startPlay(track, at: resolveAudio(track), from: anchor.sec, autoplay: autoplay)
     }
 
-    /// 每次播放位置变化都会走到这里：识别“音频跨进了一篇”和“暂停了”两件事
     private func audioDidMove() {
+        syncDerivedArticles()
         if let article = audioArticle, article.id != activeAudioArticleID {
             activeAudioArticleID = article.id
             if wasPlaying, article.id != expectedAudioArticleID {
-                showHint("音频已经播到下一篇《\(article.title)》。页面没有动，点控制栏上的篇目可以回去。")
+                if autoTurnPageOnArticleAdvance, let page = article.pageStart {
+                    goToPage(page)
+                } else {
+                    showHint("Now playing “\(article.title)”. Click the title in the bar to jump to its page.")
+                }
             }
             expectedAudioArticleID = nil
             reportProgress(immediately: true)
@@ -191,23 +239,29 @@ public final class ReadingSession {
         if player.hasAudio { reportProgress(immediately: false) }
     }
 
-    // MARK: - 续读
+    // MARK: - Progress Persistence
 
-    /// 恢复上次的页码和音频位置，不自动开始播放（READ-03、AUD-06）
+    /// Restores saved page and audio position without starting playback (`READ-03`, `AUD-06`).
     public func restore(from progress: ReadingProgress) {
         goToPage(progress.page)
         guard let audioID = progress.audioID, let track = manifest.track(id: audioID) else { return }
-        Task { await player.play(track, at: resolveAudio(track), from: progress.audioSec ?? 0, autoplay: false) }
+        expectedAudioArticleID = manifest.visibleArticles
+            .filter {
+                guard let start = $0.audioStart else { return false }
+                return start.audioId == audioID && start.sec <= (progress.audioSec ?? 0) + 0.001
+            }
+            .max { ($0.audioStart?.sec ?? 0) <= ($1.audioStart?.sec ?? 0) }?.id
+        player.startPlay(track, at: resolveAudio(track), from: progress.audioSec ?? 0, autoplay: false)
     }
 
-    /// 立刻把进度交出去（退出应用前调用）
+    /// Immediately emits the current reading progress (e.g. before app termination).
     public func flushProgress() {
         progressFlush?.cancel()
         progressFlush = nil
         emitProgress()
     }
 
-    // MARK: - 篇目编辑（配对确认页与阅读态的菜单都走这里）
+    // MARK: - Manifest Editing
 
     public func rename(to title: String) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -215,30 +269,82 @@ public final class ReadingSession {
         edit { $0.title = trimmed }
     }
 
-    /// 解除一篇的音频（传 `nil`）或把它接到某条音频上。
-    /// 被摘下来的音频不会再被自动配给别的篇目。
+    /// Links `article` to `track` (or unlinks when `track == nil`) and updates `releasedAudioIDs`.
     public func link(_ article: Article, to track: AudioTrack?) {
         var detached: [String] = []
         edit { manifest in
             guard let index = manifest.articles.firstIndex(where: { $0.id == article.id }) else { return }
             var copy = manifest.articles[index]
             detached = ManifestBuilder.link(&copy, to: track, in: &manifest.articles)
-            // `ManifestBuilder.link` 按 id 写回；万一找不到（不应发生），把这一篇补进去
-            if !manifest.articles.contains(where: { $0.id == copy.id }) { manifest.articles.append(copy) }
+            if track == nil, copy.pageStart == nil, copy.descriptor == nil {
+                manifest.articles.removeAll { $0.id == copy.id }
+            } else if !manifest.articles.contains(where: { $0.id == copy.id }) {
+                manifest.articles.append(copy)
+            }
             let stillUsed = Set(manifest.articles.compactMap(\.audioStart?.audioId))
             let released = Set(manifest.releasedAudioIDs).union(detached).subtracting(stillUsed)
             manifest.releasedAudioIDs = released.sorted()
         }
     }
 
-    /// 改一篇的起始页；传 `nil` 表示“还不知道在第几页”
-    public func setPage(_ article: Article, to page: Int?) {
+    public func renameArticle(_ article: Article, to title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
         edit { manifest in
             guard let index = manifest.articles.firstIndex(where: { $0.id == article.id }) else { return }
-            manifest.articles[index].pageStart = page
-            manifest.articles[index].pageSource = page == nil ? nil : .manual
+            manifest.articles[index].title = trimmed
+        }
+    }
+
+    /// Sets `article`'s starting page (clamped to `1...pageCount`), or clears it when `nil`.
+    public func setPage(_ article: Article, to page: Int?) {
+        let maxPage = max(manifest.pdf.pageCount, 1)
+        let clamped = page.map { min(max($0, 1), maxPage) }
+        edit { manifest in
+            guard let index = manifest.articles.firstIndex(where: { $0.id == article.id }) else { return }
+            manifest.articles[index].pageStart = clamped
+            manifest.articles[index].pageSource = clamped == nil ? nil : .manual
             manifest.articles[index].confirmedBy = .user
         }
+    }
+
+    /// Shifts all non-ignored articles' page starts by `delta` (clamped to `1...pageCount`).
+    public func shiftPages(by delta: Int) {
+        guard delta != 0 else { return }
+        let maxPage = max(manifest.pdf.pageCount, 1)
+        edit { manifest in
+            for index in manifest.articles.indices where !manifest.articles[index].isIgnored {
+                guard let page = manifest.articles[index].pageStart else { continue }
+                manifest.articles[index].pageStart = min(max(page + delta, 1), maxPage)
+                manifest.articles[index].pageSource = .manual
+                manifest.articles[index].confirmedBy = .user
+            }
+        }
+        let signed = delta > 0 ? "+\(delta)" : "\(delta)"
+        showHint("Adjusted article pages by \(signed).")
+    }
+
+    /// Creates a manual article starting at `page` (`PAIR-05`).
+    public func createArticle(title: String, atPage page: Int) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showHint("Please enter an article title.")
+            return
+        }
+        let clamped = min(max(page, 1), max(manifest.pdf.pageCount, 1))
+        edit { manifest in
+            let taken = Set(manifest.articles.map(\.id))
+            var number = 1
+            while taken.contains("n-\(number)") { number += 1 }
+            manifest.articles.append(Article(
+                id: "n-\(number)",
+                title: trimmed,
+                pageStart: clamped,
+                pageSource: .manual,
+                confirmedBy: .user
+            ))
+        }
+        showHint("Created “\(trimmed)” starting on page \(clamped).")
     }
 
     public func setIgnored(_ article: Article, _ ignored: Bool) {
@@ -249,7 +355,14 @@ public final class ReadingSession {
         }
     }
 
-    /// 确认页点“确认”：剩下的篇目都视为用户确认过
+    public func confirm(_ article: Article) {
+        guard article.confirmedBy != .user else { return }
+        edit { manifest in
+            guard let index = manifest.articles.firstIndex(where: { $0.id == article.id }) else { return }
+            ManifestBuilder.confirm(&manifest.articles[index])
+        }
+    }
+
     public func confirmAll() {
         edit { manifest in ManifestBuilder.confirmAll(&manifest.articles) }
     }
@@ -259,10 +372,33 @@ public final class ReadingSession {
         change(&copy)
         copy.modifiedAt = Timestamp.now()
         manifest = copy
+        syncDerivedArticles()
         onManifestEdited?()
     }
 
-    // MARK: - 内部
+    // MARK: - Helpers
+
+    private func syncDerivedArticles() {
+        let nextPageArticle = manifest.article(containingPage: currentPage)
+        if pageArticle != nextPageArticle {
+            pageArticle = nextPageArticle
+        }
+
+        let nextAudioArticle: Article?
+        if let file = player.track {
+            nextAudioArticle = manifest.visibleArticles
+                .filter {
+                    guard let start = $0.audioStart else { return false }
+                    return start.audioId == file.id && start.sec <= player.position + 0.001
+                }
+                .max { ($0.audioStart?.sec ?? 0) <= ($1.audioStart?.sec ?? 0) }
+        } else {
+            nextAudioArticle = nil
+        }
+        if audioArticle != nextAudioArticle {
+            audioArticle = nextAudioArticle
+        }
+    }
 
     private func rememberCurrentPage() {
         if let pageArticle { lastViewedPage[pageArticle.id] = currentPage }
@@ -272,7 +408,7 @@ public final class ReadingSession {
         hint = (UUID(), text)
     }
 
-    /// 音频位置持续变化时节流上报；翻页、暂停、跨篇时立即上报
+    /// Throttles periodic audio position saves to once per second; flushes immediately on page turns and pauses.
     private func reportProgress(immediately: Bool) {
         if immediately {
             progressFlush?.cancel()
@@ -283,13 +419,17 @@ public final class ReadingSession {
         guard progressFlush == nil else { return }
         progressFlush = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
             self?.flushProgress()
         }
     }
 
     private func emitProgress() {
         onProgressChanged?(ReadingProgress(
-            issueID: manifest.id, page: currentPage,
-            audioID: player.track?.id, audioSec: player.hasAudio ? player.position : nil))
+            issueID: manifest.id,
+            page: currentPage,
+            audioID: player.track?.id,
+            audioSec: player.hasAudio ? player.position : nil
+        ))
     }
 }

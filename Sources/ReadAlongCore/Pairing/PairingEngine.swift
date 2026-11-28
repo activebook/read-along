@@ -1,23 +1,23 @@
 import Foundation
 
-/// 配对算法的可调参数。阈值来自真实样本的验证（见 docs/SAMPLE-ANALYSIS.md）。
+/// Tunable parameters for article-to-audio pairing, calibrated against real issue samples (see docs/SAMPLE-ANALYSIS.md).
 public struct PairingConfig: Hashable, Sendable, Codable {
-    /// 名称相似度 ≥ 这个值：自动确认
+    /// Minimum title similarity required for automatic confirmation.
     public var autoConfirmSimilarity: Double = 0.90
-    /// 名称相似度 ≥ 这个值：按“名称”配对，否则按“顺序”
+    /// Minimum title similarity classified as a `.title` match (below this falls back to `.order`).
     public var titleSimilarity: Double = 0.60
     public var nameWeight: Double = 0.40
     public var positionWeight: Double = 0.60
-    /// 一对的综合分低于它就不配，宁可两边都留着让人处理
+    /// Minimum combined score allowed for a candidate pair.
     public var minPairScore: Double = 0.45
-    /// 每跳过一个条目扣的分，只用来在同样多的配对之间偏好少跳过的方案
+    /// Penalty applied per skipped item to prefer fuller monotonic alignments when scores tie.
     public var skipPenalty: Double = 0.05
 
     public init() {}
 }
 
 public struct PairCandidate: Hashable, Sendable, Identifiable {
-    /// 在传入的 `entries` 数组里的下标
+    /// Index into the `entries` array passed to `PairingEngine.pair`.
     public var entryIndex: Int
     public var audioID: String
     public var method: PairingMethod
@@ -49,12 +49,11 @@ public struct PairingResult: Hashable, Sendable {
     }
 }
 
-/// 目录条目 ↔ 音频文件 配对。
+/// Pure, deterministic engine that pairs contents entries with audio tracks.
 ///
-/// 只在同一个板块内配对；板块内做“保持顺序的一对一对齐”（允许跳过），
-/// 每一对的分 = 名称相似度 × 权重 + 位置先验 × 权重。
-/// 名称常常对不上（目录写的是副标题，文件名写的是栏目名），所以位置是主力、名称用来定谁跳过。
-/// 纯函数：不读文件、不联网、不依赖时间。
+/// Operates strictly within normalized section groups using order-preserving monotonic 1-to-1 alignment.
+/// Unsectioned items (`section == nil`) are paired only when title similarity meets `titleSimilarity` so
+/// unparsed audio files (e.g. `068.mp3`) are never blindly ordered onto unsectioned entries.
 public enum PairingEngine {
     public static func pair(
         entries: [ContentsEntry],
@@ -88,19 +87,24 @@ public enum PairingEngine {
                     TextSimilarity.score(entries[orderedEntries[i]].descriptor, orderedTracks[j].displayName)
                 }
             }
-            // 位置先验：两条在各自序列里的相对位置越接近越高。顺序相反的候选会低到配不上。
+            // Positional prior: items at matching relative indices within the section score higher; reversed orders fall below threshold.
             let positions: [[Double]] = (0..<n).map { i in
                 (0..<m).map { j -> Double in
                     1 - abs((Double(i) + 0.5) / Double(n) - (Double(j) + 0.5) / Double(m))
                 }
             }
+            let isUnsectioned = (key == nil)
             let scores: [[Double]] = (0..<n).map { i in
-                (0..<m).map { j -> Double in config.nameWeight * names[i][j] + config.positionWeight * positions[i][j] }
+                (0..<m).map { j -> Double in
+                    if isUnsectioned && names[i][j] < config.titleSimilarity { return -1 }
+                    return config.nameWeight * names[i][j] + config.positionWeight * positions[i][j]
+                }
             }
 
             for (i, j) in align(scores, config: config) {
                 let similarity = names[i][j]
                 let byTitle = similarity >= config.titleSimilarity
+                if isUnsectioned && !byTitle { continue }
                 pairs.append(PairCandidate(
                     entryIndex: orderedEntries[i],
                     audioID: orderedTracks[j].id,
@@ -119,9 +123,10 @@ public enum PairingEngine {
         )
     }
 
-    /// 最大权和的保序一对一匹配（动态规划）。分低于 `minPairScore` 的一对不允许匹配。
+    /// Dynamic-programming maximum-weight monotonic 1-to-1 alignment with skip penalties.
     static func align(_ scores: [[Double]], config: PairingConfig) -> [(Int, Int)] {
-        let n = scores.count, m = scores[0].count
+        guard let firstRow = scores.first, !firstRow.isEmpty else { return [] }
+        let n = scores.count, m = firstRow.count
         var best = Array(repeating: Array(repeating: 0.0, count: m + 1), count: n + 1)
         var choice = Array(repeating: Array(repeating: UInt8(0), count: m + 1), count: n + 1)
 

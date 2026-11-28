@@ -5,11 +5,8 @@ import CoreText
 import os
 @testable import ReadAlongCore
 
-/// 导入流程，用现场生成的 PDF 和 WAV，不依赖任何外部样本。
-///
-/// 覆盖的是流程本身的承诺：先分析后落盘（取消不留半成品）、同一份 PDF 重复导入回到同一个读物、
-/// 目录页文字只读一次、用户跳过的识别不被当成结论缓存、音频按内容去重。
-@Suite("导入流程")
+/// Covers the full import pipeline using dynamically generated PDF and WAV fixtures.
+@Suite("Import Pipeline")
 struct ImportTests {
     private var scratch: URL {
         FileManager.default.temporaryDirectory
@@ -17,11 +14,12 @@ struct ImportTests {
     }
 
     private func makePaths(_ root: URL) -> AppPaths {
-        AppPaths(libraryDirectory: root.appendingPathComponent("Library", isDirectory: true),
-                 applicationSupportDirectory: root.appendingPathComponent("State", isDirectory: true))
+        AppPaths(
+            libraryDirectory: root.appendingPathComponent("Library", isDirectory: true),
+            applicationSupportDirectory: root.appendingPathComponent("State", isDirectory: true)
+        )
     }
 
-    /// 库里已经落盘的读物目录名；库目录还不存在就是空
     private func issueDirectories(_ paths: AppPaths) -> [String] {
         (try? FileManager.default.contentsOfDirectory(atPath: paths.libraryDirectory.path)) ?? []
     }
@@ -38,9 +36,9 @@ struct ImportTests {
         return url
     }
 
-    // MARK: - PDF
+    // MARK: - PDF Import
 
-    @Test("导入 PDF：读到目录页，PDF 复制进库，位置记成相对路径")
+    @Test("Imports PDF with contents page, copies into library, and caches extraction")
     func importPDFWithContents() async throws {
         let root = scratch
         let pdf = try writeContentsPDF(in: root)
@@ -56,20 +54,16 @@ struct ImportTests {
         #expect(result.extraction.contentsPages == [1])
         #expect(result.extraction.entries.map(\.descriptor) == ImportFixtures.entryDescriptors)
         #expect(result.manifest.contentsPages == [1])
-        // 还没导入音频，篇目先按目录建出来
         #expect(result.manifest.articles.count == ImportFixtures.entryDescriptors.count)
 
-        // 复制进库：位置是相对读物目录的路径，文件真的在那儿
         #expect(result.manifest.pdf.location.isReferenced == false)
         #expect(result.manifest.pdf.location.file == pdf.lastPathComponent)
         #expect(FileManager.default.fileExists(atPath: LibraryStore(paths: paths).pdfURL(result.manifest).path))
-        // 目录页文字留了一份，下次不用再读
         #expect(LibraryStore(paths: paths).loadContents(id: result.manifest.id) == result.extraction)
-        // 用户选中的原文件还在（只读）
         #expect(FileManager.default.fileExists(atPath: pdf.path))
     }
 
-    @Test("引用模式：不复制，记下原位置", arguments: [true, false])
+    @Test("Supports both Copy and Reference import modes", arguments: [true, false])
     func importPDFReferenceMode(copy: Bool) async throws {
         let root = scratch
         let pdf = try writeContentsPDF(in: root)
@@ -78,11 +72,16 @@ struct ImportTests {
         #expect(result.manifest.pdf.location.file == (copy ? pdf.lastPathComponent : pdf.path))
     }
 
-    @Test("取消导入不留半成品：任何一步取消，库里什么都没有",
-          arguments: ["读取 PDF", "分析 PDF", "提取篇目"])
+    @Test(
+        "Cancelling import at any stage leaves no partial files in the library",
+        arguments: [
+            ImportStage.readingPDF.rawValue,
+            ImportStage.analyzingPDF.rawValue,
+            ImportStage.extractingContents.rawValue,
+        ]
+    )
     func cancelledImportLeavesNothing(stageToCancel: String) async throws {
         let root = scratch
-        // 纯图片 PDF：三步都会走到（没有文字层时“提取篇目”要靠识别）
         let pdf = try writeImageOnlyPDF(in: root)
         let paths = makePaths(root)
 
@@ -94,7 +93,7 @@ struct ImportTests {
         #expect(issueDirectories(paths).isEmpty)
     }
 
-    @Test("同一份 PDF 重复导入：回到同一个读物，已有的篇目、音频和改过的标题都还在")
+    @Test("Re-importing the same PDF merges into the existing issue and preserves user edits")
     func reimportKeepsExistingData() async throws {
         let root = scratch
         let pdf = try writeContentsPDF(in: root)
@@ -104,28 +103,31 @@ struct ImportTests {
 
         let first = try await importer.importPDF(url: pdf, copy: true)
         let audio = try writeAudio(in: root, names: ImportFixtures.audioNames)
-        let withAudio = try await importer.importAudio(files: audio, into: first.manifest, extraction: first.extraction, copy: true)
+        let withAudio = try await importer.importAudio(
+            files: audio,
+            into: first.manifest,
+            extraction: first.extraction,
+            copy: true
+        )
 
-        // 用户改过标题、确认过一篇
         var edited = withAudio.manifest
-        edited.title = "我改过的标题"
+        edited.title = "Custom Issue Title"
         let index = try #require(edited.articles.firstIndex { $0.audioStart != nil })
         edited.articles[index].confirmedBy = .user
         try library.saveManifest(edited)
 
         let second = try await importer.importPDF(url: pdf, copy: true)
         #expect(second.manifest.id == edited.id)
-        #expect(second.manifest.title == "我改过的标题")
+        #expect(second.manifest.title == "Custom Issue Title")
         #expect(second.manifest.articles == edited.articles)
         #expect(second.manifest.audio == edited.audio)
 
-        // 明确传了新标题才覆盖
-        let renamed = try await importer.importPDF(url: pdf, copy: true, title: "新的名字")
-        #expect(renamed.manifest.title == "新的名字")
+        let renamed = try await importer.importPDF(url: pdf, copy: true, title: "Override Title")
+        #expect(renamed.manifest.title == "Override Title")
         #expect(renamed.manifest.articles == edited.articles)
     }
 
-    @Test("目录页文字只读一次：第二次导入同一份 PDF 不再提取")
+    @Test("Reuses cached contents extraction on subsequent imports of the same PDF")
     func secondImportSkipsExtraction() async throws {
         let root = scratch
         let pdf = try writeContentsPDF(in: root)
@@ -136,33 +138,34 @@ struct ImportTests {
         let second = try await importer.importPDF(url: pdf, copy: false, progress: { stages.record($0.stage) })
 
         #expect(second.extraction == first.extraction)
-        #expect(stages.all.isEmpty == false)
-        #expect(stages.all.contains("提取篇目") == false)
+        #expect(!stages.all.isEmpty)
+        #expect(!stages.all.contains(ImportStage.extractingContents.rawValue))
     }
 
-    @Test("用户跳过的识别不被当成结论：下次导入同一份 PDF 还会再问")
+    @Test("Skipped OCR recognition is never cached so future imports prompt again")
     func skippedRecognitionIsNotCached() async throws {
         let root = scratch
         let pdf = try writeImageOnlyPDF(in: root)
         let paths = makePaths(root)
 
-        // 第一次：问到要不要识别时用户选了跳过。PDF 照样入库，只是没有篇目
         let skipped = try await IssueImporter(paths: paths).importPDF(url: pdf, copy: false, skipRecognition: { true })
         #expect(skipped.extraction.source == nil)
         #expect(skipped.manifest.articles.isEmpty)
         #expect(LibraryStore(paths: paths).loadContents(id: skipped.manifest.id) == nil)
 
-        // 第二次：还会再问一遍
         let asked = StageLog()
         let again = try await IssueImporter(paths: paths).importPDF(
-            url: pdf, copy: false, skipRecognition: { asked.record("asked"); return true })
+            url: pdf,
+            copy: false,
+            skipRecognition: { asked.record("asked"); return true }
+        )
         #expect(asked.all.contains("asked"))
         #expect(again.manifest.id == skipped.manifest.id)
     }
 
-    // MARK: - 音频
+    // MARK: - Audio Import
 
-    @Test("导入音频：按文件列表导入、同一文件不重复、和目录篇目按标题配上")
+    @Test("Imports audio tracks, reads durations, deduplicates identical content, and pairs by title")
     func importAudioFiles() async throws {
         let root = scratch
         let pdf = try writeContentsPDF(in: root)
@@ -171,15 +174,17 @@ struct ImportTests {
         let first = try await importer.importPDF(url: pdf, copy: true)
         let files = try writeAudio(in: root, names: ImportFixtures.audioNames)
 
-        let imported = try await importer.importAudio(files: files, into: first.manifest, extraction: first.extraction, copy: true)
+        let imported = try await importer.importAudio(
+            files: files,
+            into: first.manifest,
+            extraction: first.extraction,
+            copy: true
+        )
 
         #expect(imported.manifest.audio.count == files.count)
-        // 时长是读文件读出来的
         #expect(imported.manifest.audio.allSatisfy { ($0.durationSec ?? 0) > 0.5 })
         #expect(imported.manifest.audio.map(\.track) == [1, 2])
-        // 复制进读物目录的 audio/ 下
         #expect(imported.manifest.audio.allSatisfy { !$0.location.isReferenced && $0.location.file.hasPrefix("audio/") })
-        // 两条音频都按标题配给了目录里对应的篇目
         #expect(imported.pairing.pairs.count == files.count)
         for article in imported.manifest.articles {
             guard let anchor = article.audioStart else { continue }
@@ -188,16 +193,51 @@ struct ImportTests {
         }
         #expect(imported.manifest.articles.count == ImportFixtures.entryDescriptors.count)
 
-        // 同一批文件再导一次：内容相同，不重复入库
-        let again = try await importer.importAudio(files: files, into: imported.manifest, extraction: first.extraction, copy: true)
+        let again = try await importer.importAudio(
+            files: files,
+            into: imported.manifest,
+            extraction: first.extraction,
+            copy: true
+        )
         #expect(again.manifest.audio == imported.manifest.audio)
         let stored = try FileManager.default.contentsOfDirectory(
             at: paths.issueDirectory(imported.manifest.id).appendingPathComponent(IssueImporter.audioDirectoryName),
-            includingPropertiesForKeys: nil)
+            includingPropertiesForKeys: nil
+        )
         #expect(stored.count == files.count)
     }
 
-    @Test("先导音频后导 PDF 的另一半：没有传目录结果时，用库里留下的那份，不重新读 PDF")
+    @Test("Disambiguates colliding audio filenames from different folders when contents differ")
+    func importAudioDisambiguatesCollidingFilenames() async throws {
+        let root = scratch
+        let pdf = try writeContentsPDF(in: root)
+        let paths = makePaths(root)
+        let importer = IssueImporter(paths: paths)
+        let first = try await importer.importPDF(url: pdf, copy: true)
+
+        let part1 = root.appendingPathComponent("part1", isDirectory: true)
+        let part2 = root.appendingPathComponent("part2", isDirectory: true)
+        try FileManager.default.createDirectory(at: part1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: part2, withIntermediateDirectories: true)
+
+        let file1 = part1.appendingPathComponent("001 Leaders - SameName.wav")
+        let file2 = part2.appendingPathComponent("001 Leaders - SameName.wav")
+        // Same byte length (1 second WAV), different audio waveform samples -> distinct SHA-256.
+        try Data.wav(seconds: 1, seed: 0).write(to: file1)
+        try Data.wav(seconds: 1, seed: 7).write(to: file2)
+
+        let imported = try await importer.importAudio(
+            files: [file1, file2],
+            into: first.manifest,
+            extraction: first.extraction,
+            copy: true
+        )
+        #expect(imported.manifest.audio.count == 2)
+        let storedPaths = imported.manifest.audio.map(\.location.file)
+        #expect(Set(storedPaths).count == 2)
+    }
+
+    @Test("Audio-only second step uses cached contents without re-reading PDF")
     func audioImportUsesSavedContents() async throws {
         let root = scratch
         let pdf = try writeContentsPDF(in: root)
@@ -212,47 +252,151 @@ struct ImportTests {
         #expect(imported.pairing.pairs.count == files.count)
     }
 
-    @Test("空文件夹里导入音频：报错，不改动读物")
+    @Test("Manual contents extraction parses user-specified pages")
+    func extractContentsFromExplicitPages() async throws {
+        let root = scratch
+        let pages: [[String]] = [
+            ["Cover Page"],
+            ["Preface text that has plenty of characters for text layer detection."],
+            ["Leaders", "4 How to fix the world economy"],
+            ["Body page 4"],
+        ]
+        let pdf = root.appendingPathComponent("NoKeyword.pdf")
+        try writePDF(at: pdf, pages: pages)
+        let paths = makePaths(root)
+        let library = LibraryStore(paths: paths)
+        let importer = IssueImporter(paths: paths)
+
+        // Initial import finds no "Contents" heading keyword.
+        let initial = try await importer.importPDF(url: pdf, copy: true)
+        #expect(initial.manifest.articles.isEmpty)
+        try library.saveManifest(initial.manifest)
+
+        // Manual extraction on page 3 recovers the article cleanly.
+        let extracted = try await importer.extractContents(pages: [3], for: initial.manifest)
+        #expect(extracted.manifest.contentsPages == [3])
+        #expect(extracted.manifest.articles.map(\.title) == ["How to fix the world economy"])
+        #expect(extracted.manifest.articles.map(\.pageStart) == [4])
+    }
+
+    @Test("Detects modified referenced PDFs, backs up manifest, and preserves user-confirmed edits")
+    func verifyIntegrityAndReconcileChangedPDF() async throws {
+        let root = scratch
+        let pdf = try writeContentsPDF(in: root)
+        let paths = makePaths(root)
+        let library = LibraryStore(paths: paths)
+        let importer = IssueImporter(paths: paths)
+
+        var imported = try await importer.importPDF(url: pdf, copy: false).manifest
+        let firstID = imported.articles[0].id
+        imported.articles[0].title = "Pinned User Title"
+        imported.articles[0].confirmedBy = .user
+        try library.saveManifest(imported)
+
+        let cleanReport = await importer.verifyIntegrity(of: imported)
+        #expect(!cleanReport.hasIssues)
+
+        // Mutate the referenced PDF on disk by adding another contents entry and page.
+        var updatedPages = ImportFixtures.contentsPDF
+        updatedPages[0].append("10 Newly added article")
+        updatedPages.append(["Extra page"])
+        try writePDF(at: pdf, pages: updatedPages)
+
+        let dirtyReport = await importer.verifyIntegrity(of: imported)
+        #expect(dirtyReport.pdfChanged)
+        #expect(!dirtyReport.pdfMissing)
+
+        let reconciled = try await importer.reconcileChangedPDF(of: imported)
+        #expect(FileManager.default.fileExists(atPath: library.manifestBackupURL(imported.id).path))
+        #expect(reconciled.manifest.pdf.pageCount == updatedPages.count)
+        #expect(reconciled.manifest.article(id: firstID)?.title == "Pinned User Title")
+        #expect(reconciled.manifest.articles.contains { $0.descriptor == "Newly added article" })
+    }
+
+    @Test("Importing from an empty audio folder throws without creating an issue directory")
     func emptyAudioDirectoryFails() async throws {
         let root = scratch
         let empty = root.appendingPathComponent("empty", isDirectory: true)
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
-        let manifest = Manifest(id: "issue-x", title: "x",
-                                pdf: PDFReference(location: FileLocation(file: "x.pdf", isReferenced: true), sha256: nil,
-                                                  pageCount: 10, hasTextLayer: true))
+        let manifest = Manifest(
+            id: "issue-x",
+            title: "x",
+            pdf: PDFReference(
+                location: FileLocation(file: "x.pdf", isReferenced: true),
+                sha256: nil,
+                pageCount: 10,
+                hasTextLayer: true
+            )
+        )
         await #expect(throws: ReadAlongError.self) {
             try await IssueImporter(paths: makePaths(root)).importAudio(
-                directory: empty, into: manifest, extraction: nil, copy: true)
+                directory: empty,
+                into: manifest,
+                extraction: nil,
+                copy: true
+            )
         }
         #expect(issueDirectories(makePaths(root)).isEmpty)
     }
+
+    @Test("ImportCandidates expands folders, skips hidden files/bundles, respects depth, and deduplicates")
+    func scanDroppedItems() throws {
+        let root = scratch
+        let drop = root.appendingPathComponent("Drop", isDirectory: true)
+        let fm = FileManager.default
+        for folder in ["audio", "App.app", "deep/a/b/c/d/e", ".secret"] {
+            try fm.createDirectory(at: drop.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        @discardableResult func touch(_ relativePath: String) throws -> URL {
+            let url = drop.appendingPathComponent(relativePath)
+            try Data().write(to: url)
+            return url
+        }
+        let pdf = try touch("issue.pdf")
+        let mp3 = try touch("audio/001 Leaders - Title.mp3")
+        try touch("notes.txt")
+        try touch(".hidden.pdf")
+        try touch(".secret/x.mp3")
+        try touch("App.app/inside.pdf")
+        try touch("deep/a/b/c/d/e/too-deep.mp3")
+
+        let candidates = ImportCandidates.scanSynchronously([drop, pdf], audioExtensions: ["mp3", "wav"])
+        func real(_ urls: [URL]) -> [String] { urls.map { $0.resolvingSymlinksInPath().path } }
+        #expect(real(candidates.pdfs) == real([pdf]))
+        #expect(real(candidates.audio) == real([mp3]))
+        #expect(candidates.unsupported.map(\.lastPathComponent) == ["App.app", "notes.txt"])
+        #expect(candidates.isEmpty == false)
+
+        let nothing = ImportCandidates.scanSynchronously([], audioExtensions: ["mp3"])
+        #expect(nothing.isEmpty)
+    }
 }
 
-// MARK: - 现场生成的素材
+// MARK: - Synthetic Fixtures
 
 private enum ImportFixtures {
-    /// 目录页上的三条
     static let entryDescriptors = ["How to fix the world economy", "Ukraine's long fight", "The coming jobs shock"]
 
-    /// 第 1 页是目录页：标题、一个板块名加两条、另一个板块名加一条，最后混一行订阅小字；
-    /// 其余页只有正文
     static var contentsPDF: [[String]] {
-        [["Contents", "Leaders", "5 How to fix the world economy", "6 Ukraine's long fight",
-          "Briefing", "9 The coming jobs shock", "Subscribe today and save on your annual subscription"]]
-        + Array(repeating: ["The quick brown fox jumps over the lazy dog again and again."], count: 10)
+        [[
+            "Contents",
+            "Leaders",
+            "5 How to fix the world economy",
+            "6 Ukraine's long fight",
+            "Briefing",
+            "9 The coming jobs shock",
+            "Subscribe today and save on your annual subscription",
+        ]] + Array(repeating: ["The quick brown fox jumps over the lazy dog again and again."], count: 10)
     }
 
-    /// 两页空白：没有文字层，只能靠识别
     static let imageOnlyPDF: [[String]] = [[], []]
 
-    /// 和目录里第 1、3 条同名的两个音频
     static let audioNames = [
         "001 Leaders - How to fix the world economy-0123456789abcdef0123456789abcdef.wav",
         "002 Briefing - The coming jobs shock-1123456789abcdef0123456789abcdef.wav",
     ]
 }
 
-/// 记录导入过程中出现过的阶段名（进度回调在后台线程上调用）
 private final class StageLog: @unchecked Sendable {
     private let lock = OSAllocatedUnfairLock(initialState: Set<String>())
     func record(_ stage: String) { _ = lock.withLock { $0.insert(stage) } }
@@ -261,7 +405,6 @@ private final class StageLog: @unchecked Sendable {
 
 private enum FixtureError: Error { case cannotWrite }
 
-/// 用 CoreGraphics 生成一份带文字层的 PDF：每页若干行，同一字体、同一字号
 private func writePDF(at url: URL, pages: [[String]]) throws {
     let box = CGRect(x: 0, y: 0, width: 600, height: 800)
     try FileManager.default.createDirectory(
@@ -274,7 +417,10 @@ private func writePDF(at url: URL, pages: [[String]]) throws {
     for lines in pages {
         context.beginPDFPage(auxiliaryInfo)
         for (row, line) in lines.enumerated() {
-            let attributed = NSAttributedString(string: line, attributes: [kCTFontAttributeName as NSAttributedString.Key: font])
+            let attributed = NSAttributedString(
+                string: line,
+                attributes: [kCTFontAttributeName as NSAttributedString.Key: font]
+            )
             context.textPosition = CGPoint(x: 40, y: 740 - Double(row) * 16)
             CTLineDraw(CTLineCreateWithAttributedString(attributed), context)
         }
@@ -283,20 +429,18 @@ private func writePDF(at url: URL, pages: [[String]]) throws {
     context.closePDF()
 }
 
-/// 生成 1 秒 8kHz 单声道 16 位 PCM 的 WAV
 private func writeAudio(in root: URL, names: [String]) throws -> [URL] {
     let directory = root.appendingPathComponent("audio", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    // 时长各不相同：内容相同的文件会被当成同一个音频去重
     return try names.enumerated().map { index, name in
         let url = directory.appendingPathComponent(name)
-        try Data.wav(seconds: index + 1).write(to: url)
+        try Data.wav(seconds: index + 1, seed: index).write(to: url)
         return url
     }
 }
 
 private extension Data {
-    static func wav(seconds: Int) -> Data {
+    static func wav(seconds: Int, seed: Int = 0) -> Data {
         let sampleRate: UInt32 = 8000
         let samples = sampleRate * UInt32(seconds)
         var data = Data()
@@ -309,7 +453,7 @@ private extension Data {
         append("fmt "); append(UInt32(16)); append(UInt16(1)); append(UInt16(1))
         append(sampleRate); append(sampleRate * 2); append(UInt16(2)); append(UInt16(16))
         append("data"); append(UInt32(samples * 2))
-        for index in 0..<samples { append(Int16(truncatingIfNeeded: index & 0xFF)) }
+        for index in 0..<samples { append(Int16(truncatingIfNeeded: (Int(index) + seed) & 0xFF)) }
         return data
     }
 }

@@ -1,9 +1,9 @@
 import Foundation
 
-/// 板块名归一化：忽略大小写、变音符、全半角与标点，`&` 与 `and` 视为同一个词。
-/// 两侧（目录页、音频文件名）各自写法不同也能落到同一个键上。
+/// Normalizes section titles by folding case, diacritics, width, and punctuation,
+/// and treating `&` and `and` equivalently so contents pages and audio filenames match reliably.
 public struct SectionNormalizer: Sendable, Hashable {
-    /// 归一化后的别名 → 归一化后的目标名
+    /// Normalized alias key -> normalized canonical target key.
     private var aliases: [String: String]
 
     public init(aliases: [String: String] = [:]) {
@@ -27,7 +27,7 @@ public struct SectionNormalizer: Sendable, Hashable {
             .joined(separator: " ")
     }
 
-    /// 名字的归一化键；空名字返回 nil
+    /// Returns the normalized canonical key for `name`, or `nil` if empty.
     public func key(for name: String?) -> String? {
         guard let name else { return nil }
         let normalized = Self.normalize(name)

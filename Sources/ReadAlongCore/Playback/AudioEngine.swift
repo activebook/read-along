@@ -1,39 +1,38 @@
 import AVFoundation
 import Foundation
 
-/// 播放引擎的最小接口。播放状态机只依赖它，测试时换成假引擎。
+/// Minimal playback engine abstraction. `PlaybackController` depends only on this protocol so tests can inject a mock.
 @MainActor
 public protocol AudioEngine: AnyObject {
     var isPlaying: Bool { get }
-    /// 当前播放位置（秒）；没有加载文件时为 0
+    /// Current playback position in seconds (0 when no file is loaded).
     var position: Double { get }
-    /// 已加载文件的时长（秒）；还读不到时为 nil
+    /// Loaded track duration in seconds, or `nil` while unavailable.
     var duration: Double? { get }
-    /// 倍速。只改变快慢，不改变音调
+    /// Playback speed; alters tempo without shifting pitch.
     var rate: Double { get set }
-    /// 打开一个文件
     func load(url: URL) async throws
     func setPlaying(_ playing: Bool)
-    /// 定位到某一秒
     func seek(to seconds: Double) async
-    /// 播放中的位置回调，约每 0.25 秒一次
+    func stop()
+    /// Periodic playback position callback (~every 0.25s while playing).
     var onTick: (@MainActor (Double) -> Void)? { get set }
-    /// 播放 / 暂停状态被外部改变时（系统媒体键等）
+    /// Invoked when playback state changes externally (e.g. system media keys).
     var onPlayingChanged: (@MainActor (Bool) -> Void)? { get set }
-    /// 播到文件末尾
+    /// Invoked when playback reaches the end of the loaded file.
     var onEnded: (@MainActor () -> Void)? { get set }
 }
 
-/// 用 AVPlayer 播放本地文件。
+/// Local audio playback engine backed by `AVPlayer`.
 ///
-/// 快慢直接通过 `rate` 设置而不是调用 `play()`：`play()` 会把速率重置为 1 倍速，
-/// 而 AVPlayer 改变速率时默认保持音调不变。
+/// Speed is applied via `player.rate` rather than `player.play()`, since `play()` resets speed to 1.0x.
 @MainActor
 public final class AVPlayerEngine: NSObject, AudioEngine {
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var rateObservation: NSKeyValueObservation?
     private var endedObserver: NSObjectProtocol?
+    private var loadGeneration = 0
 
     public var onTick: (@MainActor (Double) -> Void)?
     public var onPlayingChanged: (@MainActor (Bool) -> Void)?
@@ -55,7 +54,7 @@ public final class AVPlayerEngine: NSObject, AudioEngine {
         didSet { applyRate() }
     }
 
-    /// 记住“应该在播”。`rate` 会因为临时缓冲短暂归零，不能拿它当播放意图
+    /// Tracks intended playback state independently from transient buffering pauses.
     private var wantsPlaying = false
 
     public override init() {
@@ -63,20 +62,41 @@ public final class AVPlayerEngine: NSObject, AudioEngine {
     }
 
     public func load(url: URL) async throws {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw ReadAlongError.fileNotFound(url.path)
+        }
+        loadGeneration += 1
+        let currentLoad = loadGeneration
+
+        let asset = AVURLAsset(url: url)
+        let playable: Bool
+        do {
+            (playable, _) = try await asset.load(.isPlayable, .duration)
+        } catch {
+            throw ReadAlongError.malformedFile(url.path)
+        }
+        guard playable else {
+            throw ReadAlongError.malformedFile(url.path)
+        }
+        // Ignore superseded loads if another track was requested or stopped while inspecting the asset.
+        guard currentLoad == loadGeneration else { return }
+
         tearDown()
-        let item = AVPlayerItem(url: url)
-        item.audioTimePitchAlgorithm = .spectral
+        let item = AVPlayerItem(asset: asset)
+        item.audioTimePitchAlgorithm = .timeDomain
         let player = AVPlayer(playerItem: item)
         self.player = player
 
         timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+            queue: .main
         ) { [weak self] time in
-            // 回调固定在主队列上派发
             MainActor.assumeIsolated { self?.onTick?(time.seconds) }
         }
         endedObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.onEnded?() }
         }
@@ -85,8 +105,6 @@ public final class AVPlayerEngine: NSObject, AudioEngine {
             Task { @MainActor in self?.onPlayingChanged?(playing) }
         }
         applyRate()
-        // 先把时长读出来，这样加载完就能判断边界
-        _ = try? await item.asset.load(.duration)
     }
 
     public func setPlaying(_ playing: Bool) {
@@ -100,7 +118,14 @@ public final class AVPlayerEngine: NSObject, AudioEngine {
         await player.seek(
             to: CMTime(seconds: clamped, preferredTimescale: 600),
             toleranceBefore: CMTime(seconds: 0.05, preferredTimescale: 600),
-            toleranceAfter: CMTime(seconds: 0.05, preferredTimescale: 600))
+            toleranceAfter: CMTime(seconds: 0.05, preferredTimescale: 600)
+        )
+    }
+
+    public func stop() {
+        loadGeneration += 1
+        wantsPlaying = false
+        tearDown()
     }
 
     private func applyRate() {
@@ -112,6 +137,7 @@ public final class AVPlayerEngine: NSObject, AudioEngine {
         if let endedObserver { NotificationCenter.default.removeObserver(endedObserver) }
         timeObserver = nil
         endedObserver = nil
+        rateObservation?.invalidate()
         rateObservation = nil
         player?.pause()
         player = nil

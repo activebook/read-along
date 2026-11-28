@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-/// 流式 SHA-256：用来判断“是不是同一个文件”，从而让读物 ID、音频 ID 在重复导入时保持稳定。
+/// Streaming SHA-256 checksum used for stable issue/track IDs and file integrity checks.
 public enum Hashing {
     public static func sha256(of url: URL, chunkSize: Int = 1 << 20) throws -> String {
         guard FileManager.default.fileExists(atPath: url.path) else {

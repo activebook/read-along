@@ -1,76 +1,54 @@
 # AGENT.md
 
-本文件是给在本仓库工作的 AI 助手（以及未来的自己）看的入口。动手前先读完本文件，再按顺序读文档。
+Entry guide for AI assistants and contributors working in the ReadAlong repository. Read this file and the `docs/` specifications before modifying architecture or user-facing behavior.
 
-## 项目一句话
+## Project Summary
 
-ReadAlong 是一个 **macOS 原生应用**（Swift）：本地、离线的"带时间轴的 PDF 阅读器"。一个窗口里，PDF 页面占绝对主体，对应音频在底部一条控制栏里播放，篇目列表把"第几页"和"哪段音频"连起来。
+ReadAlong is a **native macOS application** (Swift 6, zero third-party dependencies): a local, offline, timeline-aware PDF reader where the PDF page occupies the window, narration audio plays from a minimal 40px bottom bar, and an article manifest bridges page numbers with audio track anchors.
 
-## 阅读顺序
+## Reading Order
 
-1. `README.md` —— 为什么做
-2. `docs/DESIGN.md` —— 交互与视觉
-3. `docs/SPEC.md` —— 行为与数据契约（**需求以这里的编号为准**）
-4. `docs/ARCHITECTURE.md` —— 技术方案
-5. `docs/DECISIONS.md` —— ADR 与待确认事项
-6. `docs/SAMPLE-ANALYSIS.md` —— 真实样本的实测结论（文档里的很多设定来自这里）
+1. [README.md](README.md) — Overview, shortcuts, and build commands
+2. [docs/DESIGN.md](docs/DESIGN.md) — Interaction design and visual layout
+3. [docs/SPEC.md](docs/SPEC.md) — Functional requirements, JSON schemas, and pairing rules
+4. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Technical architecture and module boundaries
+5. [docs/DECISIONS.md](docs/DECISIONS.md) — Architecture Decision Records (ADRs)
+6. [docs/SAMPLE-ANALYSIS.md](docs/SAMPLE-ANALYSIS.md) — Empirical findings from real publication samples
 
-## 硬约束
+## Hard Constraints
 
-未经用户明确同意不得违反。每条都对应 SPEC 中的需求编号。
+Do not violate any constraint below without updating `docs/SPEC.md` and recording an ADR:
 
-| # | 约束 | 来源 |
+| ID | Constraint | Source |
 |---|---|---|
-| R1 | **页面优先**：控制栏可见时阅读区面积占窗口 ≥ 90%；任何新功能不得新增常驻面板 | UI-01 |
-| R2 | **空格只归音频**：焦点不在输入框时，空格永远是播放/暂停，且不得触发页面滚动 | AUD-01 |
-| R3 | **翻页不 seek 音频**：只有明确的"跳转"动作才改变音频位置 | LINK-01 |
-| R4 | **PDF 原样渲染**：不重排、不转格式、不抽字重排 | ADR-002 |
-| R5 | **完全离线**：运行期零网络请求，不上传任何文件，不用 WebView | NFR-01、NFR-06 |
-| R6 | **不特化刊物**：代码与默认配置中不得出现任何刊物名、固定页码、固定的目录页页码、固定的篇目结构 | NFR-05 |
-| R7 | **只用系统框架**：不引入第三方依赖；确有需要先提 ADR | NFR-08 |
-| R8 | **只写两处**：库目录与应用数据目录，不得在其他位置创建文件 | NFR-02 |
-| R9 | **用户文件只读**：除用户选择"复制入库"外，不移动、不改名、不删除原始文件 | IMP-06 |
-| R10 | **样本不写死、不入库**：测试样本的路径与文件名不得进入代码或默认配置，位置通过参数或环境变量传入；样本文件不提交进仓库 | SPEC §10 |
-| R11 | **OCR 只兜底**：只对目录页运行、只在导入时运行一次、只取"板块 + 页码"；不得用于标题，不得做全文识别，结果必须可确认可修正 | SRC-05、SRC-06、ADR-008 |
-| R12 | **主线程不阻塞**：导入、哈希、文字层提取、OCR 一律在后台执行 | NFR-09 |
-| R13 | **路径三分**：代码只访问用户选择的路径、库目录、应用数据目录 | NFR-10 |
+| R1 | **Page First**: Reading area occupies ≥ 90% of window area when control bar is visible; no permanent sidebars | UI-01 |
+| R2 | **Space Controls Audio Only**: Unless focus is inside a text input, `Space` always toggles playback and never scrolls the PDF | AUD-01 |
+| R3 | **Paging Never Seeks Audio**: Only explicit jump actions alter audio position | LINK-01 |
+| R4 | **Original PDF Rendering**: Never reflow, re-typeset, or convert PDF pages | ADR-002 |
+| R5 | **100% Offline**: Zero runtime network requests, no uploads, no WebViews | NFR-01, NFR-06 |
+| R6 | **Publication-Agnostic**: No publication names, hardcoded page numbers, hardcoded TOC pages, or fixed article structures in code or defaults | NFR-05 |
+| R7 | **System Frameworks Only**: No third-party packages without an explicit ADR | NFR-08 |
+| R8 | **Two Write Locations Only**: Write exclusively to the library directory and Application Support directory | NFR-02 |
+| R9 | **Read-Only Source Files**: Never move, rename, or delete user source files outside the library directory | IMP-06 |
+| R10 | **No Sample Paths in Repo**: Integration sample paths come from environment variables (`READALONG_SAMPLE_*`); never commit sample files | SPEC §10 |
+| R11 | **Fallback OCR Only**: Run Vision OCR strictly on contents pages once during import for section/page extraction; never run full-book OCR; keep results editable | SRC-05, SRC-06, ADR-008 |
+| R12 | **Non-Blocking Main Thread**: Hashing, PDF probing, file copying, text extraction, and OCR run off the main actor | NFR-09 |
+| R13 | **Strict Path Scoping**: Access only user-selected URLs, the library directory, and the application support directory | NFR-10 |
 
-## 工作规则
+## Engineering Rules
 
-- **当前阶段只写文档。** 用户明确说"开始写代码"之前，不创建工程、不写源码。
-- **单一事实来源**：行为以 `SPEC.md` 为准，交互与视觉以 `DESIGN.md` 为准，技术以 `ARCHITECTURE.md` 为准。发现冲突时按此优先级修正另一份，不要在代码里"就近"决定。
-- **改行为先改文档**：任何行为变更先改 SPEC 对应需求编号与验收标准，再改实现。
-- **每条需求可验证**：每个需求 ID 至少对应一条自动化测试或一条手动验收步骤（见 SPEC §9）。
-- **不擅自扩展范围**：非目标（DESIGN §2）里的东西不做；想做先提 ADR。
-- **标清事实与推断**：`SAMPLE-ANALYSIS.md` 里写"未验证"的事项，在没有实测证据前不要当成事实引用。
-- **拿不准的配对结果交给人**：任何自动推断出的对应关系都要能被用户修正，修正后不得被覆盖。
+- **Single Source of Truth**: Behavior follows `docs/SPEC.md`, UX follows `docs/DESIGN.md`, and module layout follows `docs/ARCHITECTURE.md`.
+- **Swift 6 Strict Concurrency**: All targets compile with `.swiftLanguageMode(.v6)` and zero warnings.
+- **Layer Isolation**: `ReadAlongCore` must never depend on SwiftUI; `Sources/ReadAlong/Features` and `App` must delegate all file I/O, parsing, pairing, and playback mutations to `ReadAlongCore`.
+- **Pure Testable Core**: Filename parsing, contents parsing, section normalization, similarity scoring, DP pairing, and manifest serialization remain pure functions with comprehensive unit tests.
+- **Configurable Publication Rules**: Filename regexes, contents heading keywords, and section aliases live in `Settings`, not hardcoded branches.
+- **Preserve User Corrections**: Any article confirmed or edited by the user (`confirmedBy == .user`) must survive re-extraction and re-pairing.
 
-## 编码约定（编码阶段生效）
+## Non-Goals
 
-- 语言：Swift，开启严格并发检查。
-- 分层：`Core/` 不依赖 SwiftUI 与 AppKit（对系统框架的薄封装除外）；`Features/` 与 `App/` 不直接读写文件、不直接计算配对。
-- 纯函数优先：文件名解析、目录页解析、板块归一、对齐算法、manifest 编解码都不依赖界面，可单测。
-- 与刊物相关的格式规则（文件名模式、板块别名）一律做成可配置数据，不写成代码常量。
-- 所有用户可见文案集中管理；不硬编码路径、用户名、刊物信息。
-- 提交前跑通：构建、单元测试。
+Do not introduce accounts, cloud sync, annotation/highlighting suites, TTS generation, forced word-level alignment, EPUB reflow, or full-document OCR (see `docs/DESIGN.md §2`).
 
-## 不要做的事
+## Project Status
 
-- 不要在文档未更新的情况下改掉 R1–R13 中任何一条。
-- 不要为了"功能完整"加入账号、云同步、批注系统、TTS、流式重排、全文 OCR（均为非目标）。
-- 不要把设计稿或样本里的示例文章名、示例时间码、样本路径写进代码或测试夹具以外的默认配置。
-- 不要凭印象描述系统框架的行为；不确定就标"待验证"。
-- 不要把两份刊期不同的样本当成"同一期"去测配对。
-
-## 术语
-
-见 `docs/SPEC.md §2`（读物 / 篇目 / 板块 / 栏目 / 起点 / 描述 / 目录页 / 文字层 / manifest）。
-
-## 当前进度
-
-- [x] 阶段 0：设计、规范、架构、决策记录
-- [x] 样本分析：音频形态、两种 PDF 的结构、目录页 OCR 质量、一期同期配对验证
-- [x] 关闭 Q1（音频形态：按篇分文件）
-- [x] 关闭 Q2、Q5（macOS 原生应用，Swift）
-- [ ] 确认 Q10、Q11、Q12
-- [ ] 用户确认后开始编码：阶段 1 最小闭环
+- [x] Phase 0: Product design, functional specification, architecture, ADRs, and empirical sample analysis
+- [x] Phase 1: Complete `ReadAlongCore`, native macOS `ReadAlong` app, `readalong-cli`, and pure English unit test suite
